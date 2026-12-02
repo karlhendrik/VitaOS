@@ -772,7 +772,9 @@ int main(void) {
      * progress screen on this thread, so that case stays in line.) */
     SceUID init_t = -1;
     if (cold && lib_ours >= 0) {
-        init_t = sceKernelCreateThread("home_init", init_thread, 0x10000100, 0x40000, 0, 0, NULL);
+        /* Cores 1 and 2 (user masks 0x20000, 0x40000), a step below the UI:
+         * the logo video on this thread must not wait for it. */
+        init_t = sceKernelCreateThread("home_init", init_thread, 0x10000101, 0x40000, 0, 0x60000, NULL);
         if (init_t >= 0 && sceKernelStartThread(init_t, 0, NULL) < 0) { sceKernelDeleteThread(init_t); init_t = -1; }
         start_mark(init_t >= 0 ? "init thread started" : "init thread failed: in line");
     }
