@@ -33,6 +33,12 @@
 
 static char ROOT_[64] = "ux0:data/arcadehub/";
 #define ROOT ROOT_
+
+/* One writer of the shelves at a time: the scan, the Vita top-up and the
+ * Wikipedia art pass (see library_scan for the crash that started this). */
+static volatile int scan_lock;
+static void shelves_lock(void) { while (__sync_lock_test_and_set(&scan_lock, 1)) sceKernelDelayThread(100 * 1000); }
+static void shelves_unlock(void) { __sync_lock_release(&scan_lock); }
 #define MARK "#vitaos"
 #define CORE "app0:/%s_libretro.self"
 #define MAX_GAMES 12000
@@ -921,7 +927,15 @@ static int count_of(int sys) { int n = 0; for (int i = 0; i < nrows; ++i) n += r
  * games, and Apps showed them instead). Appends a row for each one the PS
  * Vita shelf lacks; the next Mac build replaces the file anyway. Returns how
  * many were added. Background thread: reads every param.sfo it adds. */
+static int topup_vita_locked(void);
 int library_topup_vita(void) {
+    shelves_lock();
+    int r = topup_vita_locked();
+    shelves_unlock();
+    return r;
+}
+
+static int topup_vita_locked(void) {
     if (library_is_ours() != 0) return 0;
     char path[128];
     snprintf(path, sizeof(path), "%sgames/vita.tsv", ROOT);
@@ -993,7 +1007,21 @@ int library_topup_vita(void) {
  * (games/ps5.tsv, rows of kind "ext" whose launch target starts "ps5/"). There
  * a cover inside ROOT "ps5/" counts as a placeholder card and is replaced when
  * Wikipedia has the box art; the card stays when it has none. */
+static int wiki_art_pass(const char *shelf, int ps5, int fetch);
+/* Two passes (perf audit #10): the lookups, minutes of them, read a copy of
+ * the shelf and only save cover files; then, under the shelves lock, the
+ * shelf is read again and rewritten with whatever covers are on the card.
+ * Rewriting from the copy taken minutes earlier threw away any rescan
+ * written in between (lost games). */
 static int wiki_art_shelf(const char *shelf, int ps5) {
+    wiki_art_pass(shelf, ps5, 1);
+    shelves_lock();
+    int n = wiki_art_pass(shelf, ps5, 0);
+    shelves_unlock();
+    return n;
+}
+
+static int wiki_art_pass(const char *shelf, int ps5, int fetch) {
     char path[128];
     snprintf(path, sizeof(path), "%sgames/%s.tsv", ROOT, shelf);
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -1044,7 +1072,7 @@ static int wiki_art_shelf(const char *shelf, int ps5) {
                 snprintf(png, sizeof(png), "%s.png", base);
                 if (sceIoGetstat(jpg, &st) >= 0) snprintf(got, sizeof(got), "%s", jpg);
                 else if (sceIoGetstat(png, &st) >= 0) snprintf(got, sizeof(got), "%s", png);
-                else if (sceIoGetstat(none, &st) < 0 && !stop) {
+                else if (fetch && sceIoGetstat(none, &st) < 0 && !stop) {
                     if (looked++) sceKernelDelayThread(2 * 1000 * 1000);
                     int r = gamedesc_cover(f[0], base, got, sizeof(got));
                     if (r < 0) { got[0] = 0; stop = 1; }
@@ -1062,7 +1090,7 @@ static int wiki_art_shelf(const char *shelf, int ps5) {
         if (keep) { memcpy(out + o, line, len + (end ? 1 : 0)); o += len + (end ? 1 : 0); }
         line = end ? end + 1 : line + len;
     }
-    if (fixed) {
+    if (fixed && !fetch) {
         SceUID w = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
         if (w >= 0) { sceIoWrite(w, out, o); sceIoClose(w); }
     }
@@ -1118,13 +1146,12 @@ int library_art_into(const char *root, int cap, volatile int *done, volatile int
  * report 38, "Rescanning for games", library thread at add), and two scans
  * writing one array could also put games on the wrong shelf. A second caller
  * now waits and scans after the first, so it still sees the newest files. */
-static volatile int scan_lock;
 static int library_scan_locked(volatile int *found);
 
 int library_scan(volatile int *found) {
-    while (__sync_lock_test_and_set(&scan_lock, 1)) sceKernelDelayThread(100 * 1000);
+    shelves_lock();
     int r = library_scan_locked(found);
-    __sync_lock_release(&scan_lock);
+    shelves_unlock();
     return r;
 }
 
