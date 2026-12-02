@@ -25,7 +25,7 @@ static volatile int level = 6, ambient_level = 0;   /* Home music off unless cho
 /* Home's ambient bed: a 32 s loop of slow chords, made in the background. */
 #define BED_SEC 32
 static short *bed;
-static volatile int bed_ready, bed_want;
+static volatile int bed_ready, bed_want, bed_started;
 static int bed_pos;
 static float bed_gain;                     /* eases toward bed_want, so it fades in and out */
 static SceUID sema = -1, lock = -1;
@@ -227,8 +227,17 @@ void sfx_init(void) {
     lock = sceKernelCreateSema("sfx_lock", 0, 1, 1, NULL);
     SceUID t = sceKernelCreateThread("sfx", mixer, 0x40, 0x2000, 0, 0, NULL);   /* above the UI: no late clicks */
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
-    SceUID m = sceKernelCreateThread("sfx_bed", make_bed, 0xBF, 0x2000, 0, 0, NULL);   /* lowest: never slows start-up */
+    /* The music loop is made later, on first use (bed_start). */
+}
+
+/* Make the 32 s Home loop the first time it is actually wanted. It is about
+ * 20 M sinf calls and 3 MB, and Home music is off by default, so building it
+ * at every start only competed with image decodes and scans (perf audit #1). */
+static void bed_start(void) {
+    if (port < 0 || __sync_lock_test_and_set(&bed_started, 1)) return;
+    SceUID m = sceKernelCreateThread("sfx_bed", make_bed, 0xBF, 0x2000, 0, 0, NULL);   /* lowest: never slows the UI */
     if (m >= 0) sceKernelStartThread(m, 0, NULL);
+    else bed_started = 0;
 }
 
 void sfx_play(int id) {
@@ -252,6 +261,7 @@ int sfx_level(void) { return level; }
 void sfx_ambient(int want) {
     int now = want && ambient_level > 0;
     int was = bed_want;
+    if (now) bed_start();
     bed_want = now;                                   /* before the wake-up, so the mixer sees it */
     if (now && !was && port >= 0) sceKernelSignalSema(sema, 1);
 }
