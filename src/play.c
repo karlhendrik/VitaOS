@@ -1681,7 +1681,12 @@ void play_frame(const Input *in) {
 
     if (view == 0) {
         Game *hero = S->count ? &S->games[game_sel[sys] < S->count ? game_sel[sys] : 0] : NULL;
-        background(S->accent, hero ? tex(hero->bg[0] ? hero->bg : hero->cover) : NULL);
+        /* A shelf can have its own backdrop (media/<id>/backdrop.jpg), so the
+         * consoles row shows the system rather than whichever game is first. */
+        char bdp[128];
+        snprintf(bdp, sizeof(bdp), "ux0:data/arcadehub/media/%s/backdrop.jpg", S->id);
+        vita2d_texture *bd = tex(bdp);
+        background(S->accent, bd ? bd : hero ? tex(hero->bg[0] ? hero->bg : hero->cover) : NULL);
 
         /* system cards */
         for (int i = 0; i < nsys; ++i) {
