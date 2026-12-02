@@ -5,7 +5,8 @@
 
 #include "ui.h"
 
-void play_init(void);
+void play_init(void);                 /* the catalog and lists: safe on a start-up thread */
+void play_init_main(void);            /* then this, on the main thread */
 void play_reload(void);               /* the library on the card changed */
 void play_frame(const Input *in);     /* draws the tab's content */
 int play_fullscreen(void);

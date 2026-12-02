@@ -1073,6 +1073,25 @@ void play_init(void) {
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     load_catalog();
     start_mark(" play: catalog");
+    last_real = nsys;                /* before apply_hidden, which walks the real systems */
+    if (nsys <= VIRT) nsys = 0;
+    else { load_names(); apply_names();
+           start_mark(" play: names");
+           nhidden = load_refs(USER "hidden.tsv", hidden, MAX_HIDDEN); if (nhidden) apply_hidden();
+           apply_choices();
+           start_mark(" play: hidden, choices");
+           build_colls(); setup_lists();
+           start_mark(" play: shelves, lists"); }
+    sys = first_real < last_real ? first_real : 0;      /* Play opens on the consoles */
+    group = 0;
+    sys_pos = ord_of(sys);
+}
+
+/* After play_init, on the main thread (play_init may run on a start-up
+ * thread): the random seed, which newlib keeps per thread, and a launch
+ * request from the test tools, which can open dialogs. */
+void play_init_main(void) {
+    srand(sceKernelGetProcessTimeLow());
     int test_sys = -1, test_index = -1;
     char test_id[32] = {0};
     {
@@ -1088,22 +1107,7 @@ void play_init(void) {
             sceIoRemove(TEST_REQUEST);
         }
     }
-    last_real = nsys;                /* before apply_hidden, which walks the real systems */
-    if (nsys <= VIRT) nsys = 0;
-    else { load_names(); apply_names();
-           start_mark(" play: names");
-           nhidden = load_refs(USER "hidden.tsv", hidden, MAX_HIDDEN); if (nhidden) apply_hidden();
-           apply_choices();
-           start_mark(" play: hidden, choices");
-           build_colls(); setup_lists();
-           start_mark(" play: shelves, lists"); }
-    sys = first_real < last_real ? first_real : 0;      /* Play opens on the consoles */
-    group = 0;
-    sys_pos = ord_of(sys);
-
-    srand(sceKernelGetProcessTimeLow());
-
-    /* Resolve now: build_colls() inserts shelves and shifts every real system. */
+    /* Resolved after build_colls(), which inserts shelves and shifts every real system. */
     if (*test_id)
         for (int i = 0; i < nsys; ++i)
             if (!strcmp(systems[i].id, test_id)) { test_sys = i; break; }

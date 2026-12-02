@@ -604,6 +604,7 @@ static int watchdog(SceSize args, void *argp) {
         sceKernelDelayThread(300 * 1000);
         housekeeping();
         crash_note_stage((const char *)ui_where, frame_no);   /* survives a crash: crash.c reports it next time */
+        if (!frame_no) continue;                          /* a cold boot starts this during the logo video */
         if (frame_no != seen) { seen = frame_no; stuck = 0; continue; }
         if (++stuck > 60) continue;                       /* 18 s of the same: stop repeating */
         char line[120];
@@ -659,17 +660,60 @@ static int boot_video(void) {
  * line per step in ux0:data/arcadehub/start.log (the last start only) once
  * the first screen's pictures are in. Milliseconds since the process began. */
 static struct { const char *what; unsigned int ms; } t_marks[32];
-static int t_n;
-void start_mark(const char *what) {
-    if (t_n < 32) { t_marks[t_n].what = what; t_marks[t_n].ms = (unsigned int)(sceKernelGetProcessTimeWide() / 1000); ++t_n; }
+static volatile int t_n;
+void start_mark(const char *what) {             /* any thread: the cold-boot init runs on its own */
+    if (t_n >= 32) return;
+    int i = __sync_fetch_and_add(&t_n, 1);
+    if (i < 32) { t_marks[i].ms = (unsigned int)(sceKernelGetProcessTimeWide() / 1000); t_marks[i].what = what; }
 }
 static void t_write(void) {
     char buf[1024];
-    int n = 0;
-    for (int i = 0; i < t_n && n < (int)sizeof(buf) - 48; ++i)
+    int n = 0, cnt = t_n < 32 ? t_n : 32;
+    for (int i = 0; i < cnt && n < (int)sizeof(buf) - 48; ++i)
         n += snprintf(buf + n, sizeof(buf) - n, "%5u ms  +%-5u %s\n", t_marks[i].ms, t_marks[i].ms - (i ? t_marks[i - 1].ms : 0), t_marks[i].what);
     ui_save("ux0:data/arcadehub/start.log", buf, n, 0);
     t_n = 32;                                    /* once */
+}
+
+/* The rest of start-up once the library is known: the catalog, networking
+ * and the background threads, in this order (net_up before topup: issue 12).
+ * On a cold boot it runs on its own thread while the lock screen and the
+ * logo video are up, instead of after them (perf audit #5); main() waits for
+ * it before the first real frame, so the main loop sees the same state as
+ * before. Nothing here draws or touches the image cache. */
+static int init_lib_ours;
+static void init_rest(void) {
+    play_init();                 /* catalog, lists, the agent remote */
+    start_mark("play_init");
+    playtime_init();             /* the time of a game Home launched before it closed */
+    start_mark("playtime_init");
+    if (init_lib_ours > 0) library_rescan_start();
+    /* Networking first: lib_topup asks for the Wi-Fi state straight away, and
+     * a call into SceNetCtl while the module was still loading jumped to
+     * address 0 (issue 12, dump 1: thread lib_topup, PC 0). */
+    int net = net_up();
+    start_mark("net_up");
+    topup_start();
+    start_mark("topup_start");
+    files_init();
+    start_mark("files_init");
+    if (net >= 0) downloads_init();
+    if (net >= 0) weather_init();
+    if (net >= 0) update_init();                     /* a newer VitaOS? at most once a day */
+    start_mark("downloads, weather, update");
+    news_init();                                     /* r/vitahacks for the Home row; waits for Wi-Fi itself */
+    start_mark("news_init");
+    SceUID pw = sceKernelCreateThread("home_prewarm", prewarm, 0x10000100, 0x8000, 0, 0, NULL);
+    if (pw >= 0) sceKernelStartThread(pw, 0, NULL);
+    SceUID wd = sceKernelCreateThread("home_watchdog", watchdog, 0x10000100, 0x4000, 0, 0, NULL);
+    if (wd >= 0) sceKernelStartThread(wd, 0, NULL);
+    SceUID loader = sceKernelCreateThread("home_overlay", overlay_loader, 0x10000100, 0x4000, 0, 0, NULL);
+    if (loader >= 0) sceKernelStartThread(loader, 0, NULL);
+}
+static int init_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    init_rest();
+    return 0;                                        /* main() waits for the end, then deletes it */
 }
 
 int main(void) {
@@ -703,20 +747,6 @@ int main(void) {
      * time a game closes, and that should feel instant. */
     int cold = sceKernelGetSystemTimeWide() < 180ULL * 1000000;
     if (sceIoRemove("ux0:data/arcadehub/user/boot-once") >= 0) cold = 1;   /* a test hook: one cold start */
-    if (cold) {
-        sfx_play(SFX_BOOT);
-        if (!boot_video())                                     /* the 3D logo (home/boot/logo.py) */
-            for (int f = 0; f <= 36; ++f) splash(f / 36.0f, 0);   /* no video: the text splash */
-    }
-    home_log("init events rc=0x%08X %d\n", sceShellUtilInitEvents(0), 0);
-    lock_ps(1);
-    {
-        SceUID pt = sceKernelCreateThread("home_power", power_thread, 0x10000100, 0x4000, 0, 0, NULL);
-        if (pt >= 0) sceKernelStartThread(pt, 0, NULL);
-    }
-    settings_on_release_ps(release_ps);
-    settings_on_library(library_rescan_now, library_art_now);
-    start_mark("splash, events, power");
     /* VitaOS finds the games on the card. The first time there is nothing to
      * show yet, so it looks behind a progress screen; afterwards it looks again
      * in the background and Play reloads if anything changed. */
@@ -736,33 +766,40 @@ int main(void) {
         }
     }
     int lib_ours = library_is_ours();
-    if (lib_ours < 0) library_first_scan();
-    play_init();                 /* catalog, lists, the agent remote, launch requests */
-    start_mark("play_init");
-    playtime_init();             /* the time of a game Home launched before it closed */
-    start_mark("playtime_init");
-    if (lib_ours > 0) library_rescan_start();
-    /* Networking first: lib_topup asks for the Wi-Fi state straight away, and
-     * a call into SceNetCtl while the module was still loading jumped to
-     * address 0 (issue 12, dump 1: thread lib_topup, PC 0). */
-    int net = net_up();
-    start_mark("net_up");
-    topup_start();
-    start_mark("topup_start");
-    files_init();
-    start_mark("files_init");
-    if (net >= 0) downloads_init();
-    if (net >= 0) weather_init();
-    if (net >= 0) update_init();                     /* a newer VitaOS? at most once a day */
-    start_mark("downloads, weather, update");
-    news_init();                                     /* r/vitahacks for the Home row; waits for Wi-Fi itself */
-    start_mark("news_init");
-    SceUID pw = sceKernelCreateThread("home_prewarm", prewarm, 0x10000100, 0x8000, 0, 0, NULL);
-    if (pw >= 0) sceKernelStartThread(pw, 0, NULL);
-    SceUID wd = sceKernelCreateThread("home_watchdog", watchdog, 0x10000100, 0x4000, 0, 0, NULL);
-    if (wd >= 0) sceKernelStartThread(wd, 0, NULL);
-    SceUID loader = sceKernelCreateThread("home_overlay", overlay_loader, 0x10000100, 0x4000, 0, 0, NULL);
-    if (loader >= 0) sceKernelStartThread(loader, 0, NULL);
+    init_lib_ours = lib_ours;
+    /* Cold boot with a library already on the card: the rest of start-up runs
+     * while the lock screen and the logo are up. (A first scan draws its own
+     * progress screen on this thread, so that case stays in line.) */
+    SceUID init_t = -1;
+    if (cold && lib_ours >= 0) {
+        init_t = sceKernelCreateThread("home_init", init_thread, 0x10000100, 0x40000, 0, 0, NULL);
+        if (init_t >= 0 && sceKernelStartThread(init_t, 0, NULL) < 0) { sceKernelDeleteThread(init_t); init_t = -1; }
+        start_mark(init_t >= 0 ? "init thread started" : "init thread failed: in line");
+    }
+    if (cold) {
+        sfx_play(SFX_BOOT);
+        if (!boot_video())                                     /* the 3D logo (home/boot/logo.py) */
+            for (int f = 0; f <= 36; ++f) splash(f / 36.0f, 0);   /* no video: the text splash */
+    }
+    home_log("init events rc=0x%08X %d\n", sceShellUtilInitEvents(0), 0);
+    lock_ps(1);
+    {
+        SceUID pt = sceKernelCreateThread("home_power", power_thread, 0x10000100, 0x4000, 0, 0, NULL);
+        if (pt >= 0) sceKernelStartThread(pt, 0, NULL);
+    }
+    settings_on_release_ps(release_ps);
+    settings_on_library(library_rescan_now, library_art_now);
+    start_mark("splash, events, power");
+    if (init_t >= 0) {
+        STAGE("start-up: waiting for init");
+        sceKernelWaitThreadEnd(init_t, NULL, NULL);
+        sceKernelDeleteThread(init_t);
+        start_mark("init thread joined");
+    } else {
+        if (lib_ours < 0) library_first_scan();
+        init_rest();
+    }
+    play_init_main();            /* the random seed and test launch requests, on this thread */
 
     if (cold && !boot_video_played) for (int f = 0; f <= 18; ++f) splash(1, f / 18.0f);   /* fade out */
     /* Back to the tab you last used (Home the first time). */
