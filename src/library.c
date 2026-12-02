@@ -1110,7 +1110,25 @@ int library_art_into(const char *root, int cap, volatile int *done, volatile int
     return r;
 }
 
+/* One scan at a time. rows, nrows, seen and progress are shared, and a second
+ * scan could start while one ran: the box-art thread calls the Settings
+ * rescan, and the "already looking" check in main.c lets it through while a
+ * quiet rescan (lib_before -2) is going. The first scan then freed rows under
+ * the second, which crashed writing to rows[nrows] in add() (upstream crash
+ * report 38, "Rescanning for games", library thread at add), and two scans
+ * writing one array could also put games on the wrong shelf. A second caller
+ * now waits and scans after the first, so it still sees the newest files. */
+static volatile int scan_lock;
+static int library_scan_locked(volatile int *found);
+
 int library_scan(volatile int *found) {
+    while (__sync_lock_test_and_set(&scan_lock, 1)) sceKernelDelayThread(100 * 1000);
+    int r = library_scan_locked(found);
+    __sync_lock_release(&scan_lock);
+    return r;
+}
+
+static int library_scan_locked(volatile int *found) {
     if (library_is_ours() == 0) return 0;             /* a Mac-built catalog: leave it */
     progress = found;
     rows = calloc(MAX_GAMES, sizeof(Row));
