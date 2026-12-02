@@ -13,5 +13,6 @@ UiFont *uifont_load(const char *path);
 int uifont_draw(UiFont *f, int x, int y, unsigned int color, unsigned int size, const char *text);
 int uifont_width(UiFont *f, unsigned int size, const char *text);
 void uifont_set_fallback(UiFont *f);   /* characters the fonts lack (Japanese) come from here */
+void uifont_set_fallback_path(const char *path);   /* the same, loaded only when first needed */
 
 #endif

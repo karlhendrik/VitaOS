@@ -965,12 +965,17 @@ void ui_init(void) {
         for (int i = 0; i < 2; ++i) { ui_begin_frame(); ui_ambient(1.0f); ui_end_frame(); }
         start_mark(" ui: early background");
     }
-    ui_warm_start();                                 /* the last first screen's pictures, decoded while the rest loads */
     font = uifont_load("app0:assets/Inter-Regular.ttf");
     bold = uifont_load("app0:assets/Inter-Bold.ttf");
     start_mark(" ui: two fonts");
-    uifont_set_fallback(uifont_load("app0:assets/NotoSansJP-Subset.otf"));   /* kana and common kanji */
-    start_mark(" ui: Japanese font");
+    /* Kana and common kanji: read on the first character that needs them
+     * (text.c), not at every start. */
+    uifont_set_fallback_path("app0:assets/NotoSansJP-Subset.otf");
+    /* The last first screen's pictures, decoded while the rest loads. After
+     * the fonts: the image worker reading the card at the same time made the
+     * font reads slow (perf audit #3). */
+    ui_warm_start();
+    start_mark(" ui: warm pictures queued");
 }
 
 #define REPEAT_DELAY_US 350000

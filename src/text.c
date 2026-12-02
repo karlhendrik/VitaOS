@@ -25,8 +25,22 @@ static unsigned int stride;
 static int shelf_x, shelf_y, shelf_h, fonts;
 static Glyph cache[SLOTS];
 static UiFont *fallback;                 /* Japanese (Noto Sans JP, cut down): characters Inter lacks */
+static const char *fallback_path;        /* loaded on the first character that needs it */
+static int fallback_tried;
 
 void uifont_set_fallback(UiFont *f) { fallback = f; }
+void uifont_set_fallback_path(const char *path) { fallback_path = path; }
+
+/* The fallback is 700 KB and about 300 ms to read and parse, and most screens
+ * never need it: load it the first time a character is missing from the
+ * main font (main thread, like all text drawing). */
+static UiFont *get_fallback(void) {
+    if (!fallback && fallback_path && !fallback_tried) {
+        fallback_tried = 1;
+        fallback = uifont_load(fallback_path);
+    }
+    return fallback;
+}
 
 static void atlas_reset(void) {
     vita2d_wait_rendering_done();            /* the GPU may still be reading it */
@@ -84,7 +98,10 @@ static Glyph *glyph(UiFont *f, int size, int cp) {
         if (g->used) continue;
         /* Not cached: render it, from the fallback font when this one has no such character. */
         FT_Face face = f->face;
-        if (fallback && fallback != f && !FT_Get_Char_Index(face, cp) && FT_Get_Char_Index(fallback->face, cp)) face = fallback->face;
+        if (cp >= 0x80 && !FT_Get_Char_Index(face, cp)) {
+            UiFont *fb = get_fallback();
+            if (fb && fb != f && FT_Get_Char_Index(fb->face, cp)) face = fb->face;
+        }
         FT_Set_Pixel_Sizes(face, 0, size);
         if (FT_Load_Char(face, cp, FT_LOAD_RENDER)) return NULL;
         FT_GlyphSlot s = face->glyph;
