@@ -15,6 +15,7 @@
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/power.h>
+#include <psp2/display.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/shellutil.h>
 #include <psp2/rtc.h>
@@ -1045,6 +1046,18 @@ int main(void) {
         }
         STAGE("end frame");
         ui_end_frame();
+        /* Idle on Home (no input for 5 s, nothing playing, no toast, no copy
+         * or download): draw every second vblank, 30 fps. The ambient keeps
+         * its speed (ui_set_frame_step); any input is back to 60 at once. */
+        {
+            static SceUInt64 last_input;
+            SceUInt64 now = sceKernelGetProcessTimeWide();
+            if (in.held || in.pressed || in.touching || !last_input) last_input = now;
+            int idle = tab == T_HOME && !searching && frame_no > 600 && now - last_input > 5000000ULL &&
+                       video_owner() == OWN_NONE && !music_playing() && !ui_toast_active() && !files_busy() && !downloads_busy();
+            ui_set_frame_step(idle ? 2 : 1);
+            if (idle) sceDisplayWaitVblankStartMulti(2);
+        }
     }
     return 0;
 }

@@ -28,6 +28,8 @@ UiFont *font, *bold;
 static int in_frame;
 
 static unsigned int frames;
+static int frame_step = 1;                   /* 2 while the main loop draws every other vblank */
+void ui_set_frame_step(int step) { frame_step = step > 1 ? step : 1; }
 #define WARM_FRAMES 240                  /* the first screen: see ui_warm_start */
 static int warm_done;
 static void warm_save(void);
@@ -181,8 +183,8 @@ void ui_begin_frame(void) {
     else vita2d_start_drawing();
     vita2d_clear_screen();
     in_frame = 1;
-    ++frames;
-    if (frames == WARM_FRAMES && !warm_done) warm_save();
+    frames += frame_step;
+    if (frames >= WARM_FRAMES && !warm_done) warm_save();
     for (int k = 0; k < 3; ++k) acc[k] += (acc_to[k] - acc[k]) * 0.08f;   /* ~0.5 s to settle */
     ui_accent = RGBA8((int)acc[0], (int)acc[1], (int)acc[2], 255);
 }
@@ -205,6 +207,11 @@ void ui_toast(const char *text, unsigned int color) {
     toasts[i].color = color;
     toasts[i].frames = 240;                      /* 4 s */
     sceKernelSignalSema(toast_lock, 1);
+}
+
+int ui_toast_active(void) {
+    for (int k = 0; k < TOASTS; ++k) if (toasts[k].frames > 0) return 1;
+    return 0;
 }
 
 void ui_draw_toasts(void) {

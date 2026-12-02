@@ -81,6 +81,8 @@ void draw_wrapped_text(const char *s, int x, int y, int width, int size, int max
  * springy ease for tiles growing into focus. */
 float ui_pulse(void);
 unsigned int ui_frames(void);
+void ui_set_frame_step(int step);     /* frames counted per drawn frame: animations keep their speed at 30 fps */
+int ui_toast_active(void);
 
 typedef struct { float top, vel; int touch; } GridScroll;
 void grid_scroll(GridScroll *g, int *sel, int cols, int count, int rows_visible, float cell_h, const Input *in);
