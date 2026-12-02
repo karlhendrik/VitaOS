@@ -728,6 +728,45 @@ static int listed_in(const char *file, const char *tid) {
 
 volatile int library_rescan_wanted;
 
+/* ux0:app's shape: how many folders, and their names hashed and summed. One
+ * directory read, so coming back to the foreground can tell whether PKGj or
+ * VitaShell installed or deleted something since the last scan. */
+#define APP_SIG "ux0:data/arcadehub/user/app-sig.txt"
+static void app_sig(char *out, int max) {
+    unsigned int n = 0, sum = 0;
+    SceUID d = sceIoDopen("ux0:app");
+    if (d >= 0) {
+        SceIoDirent e;
+        for (;;) {
+            memset(&e, 0, sizeof(e));
+            if (sceIoDread(d, &e) <= 0) break;
+            unsigned int h = 2166136261u;
+            for (const char *c = e.d_name; *c; ++c) h = (h ^ (unsigned char)*c) * 16777619u;
+            n++;
+            sum += h;
+        }
+        sceIoDclose(d);
+    }
+    snprintf(out, max, "%u %08X", n, sum);
+}
+
+void library_app_sig_save(void) {
+    char sig[32];
+    app_sig(sig, sizeof(sig));
+    SceUID fd = sceIoOpen(APP_SIG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
+    sceIoWrite(fd, sig, strlen(sig));
+    sceIoClose(fd);
+}
+
+int library_app_sig_changed(void) {
+    char now[32], had[32] = {0};
+    app_sig(now, sizeof(now));
+    SceUID fd = sceIoOpen(APP_SIG, SCE_O_RDONLY, 0);
+    if (fd >= 0) { sceIoRead(fd, had, sizeof(had) - 1); sceIoClose(fd); }
+    return strcmp(now, had) != 0;
+}
+
 int library_user_choice(const char *tid) {
     if (listed_in(APPS_LIST, tid)) return -1;
     if (listed_in(PLAY_LIST, tid)) return 1;
@@ -950,9 +989,13 @@ int library_topup_vita(void) {
  * for. One lookup every 2 s (Wikipedia rate-limits bursts); an error ends
  * the pass, which runs again at the next start.
  * Returns how many rows got a cover. Background thread, network up. */
-int library_wiki_art(void) {
+/* Local build (2026-12-01): the same pass also serves the PS5 shelf
+ * (games/ps5.tsv, rows of kind "ext" whose launch target starts "ps5/"). There
+ * a cover inside ROOT "ps5/" counts as a placeholder card and is replaced when
+ * Wikipedia has the box art; the card stays when it has none. */
+static int wiki_art_shelf(const char *shelf, int ps5) {
     char path[128];
-    snprintf(path, sizeof(path), "%sgames/vita.tsv", ROOT);
+    snprintf(path, sizeof(path), "%sgames/%s.tsv", ROOT, shelf);
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) return 0;
     int size = (int)sceIoLseek(fd, 0, SCE_SEEK_END);
@@ -966,8 +1009,12 @@ int library_wiki_art(void) {
     if (!out) { free(in); return 0; }
     int o = 0, fixed = 0, looked = 0, stop = 0;
     char media[96];
-    snprintf(media, sizeof(media), "%smedia/vita", ROOT);
+    snprintf(media, sizeof(media), "%smedia", ROOT);
     sceIoMkdir(media, 0777);
+    snprintf(media, sizeof(media), "%smedia/%s", ROOT, shelf);
+    sceIoMkdir(media, 0777);
+    char card_dir[96];
+    int card_len = snprintf(card_dir, sizeof(card_dir), "%sps5/", ROOT);
     for (char *line = in; *line;) {
         char *end = strchr(line, '\n');
         int len = end ? (int)(end - line) : (int)strlen(line);
@@ -980,10 +1027,16 @@ int library_wiki_art(void) {
             int nf = 0;
             for (char *c = row; nf < 12; ) { f[nf++] = c; c = strchr(c, '\t'); if (!c) break; *c++ = 0; }
             SceIoStat st;
-            if (nf >= 6 && !strcmp(f[1], "app") && strlen(f[2]) == 9 && (!f[4][0] || sceIoGetstat(f[4], &st) < 0)) {
-                char base[160], got[192] = "", none[176], lower[10];
-                for (int i = 0; i < 9; ++i) lower[i] = (char)tolower((unsigned char)f[2][i]);
-                lower[9] = 0;
+            int want = 0;
+            if (!ps5) want = nf >= 6 && !strcmp(f[1], "app") && strlen(f[2]) == 9 && (!f[4][0] || sceIoGetstat(f[4], &st) < 0);
+            else want = nf >= 6 && !strcmp(f[1], "ext") && !strncmp(f[3], "ps5/", 4) && f[3][4] && strlen(f[3]) < 60 &&
+                        (!f[4][0] || sceIoGetstat(f[4], &st) < 0 || !strncmp(f[4], card_dir, card_len));
+            if (want) {
+                char base[160], got[192] = "", none[176], lower[64];
+                if (!ps5) {
+                    for (int i = 0; i < 9; ++i) lower[i] = (char)tolower((unsigned char)f[2][i]);
+                    lower[9] = 0;
+                } else snprintf(lower, sizeof(lower), "%s", f[3] + 4);
                 snprintf(base, sizeof(base), "%s/%s-w", media, lower);
                 snprintf(none, sizeof(none), "%s.nocover", base);
                 char jpg[176], png[176];
@@ -1016,6 +1069,12 @@ int library_wiki_art(void) {
     free(in);
     free(out);
     return fixed;
+}
+
+int library_wiki_art(void) {
+    int n = wiki_art_shelf("vita", 0);
+    n += wiki_art_shelf("ps5", 1);
+    return n;
 }
 
 int library_is_ours(void) {
@@ -1077,6 +1136,21 @@ int library_scan(volatile int *found) {
         if (!count_of(s)) continue;
         write_shelf(SYS[s].id, s);
         n += snprintf(sys_text + n, sizeof(sys_text) - n, "%s\t%s\t%s\n", SYS[s].id, SYS[s].name, SYS[s].accent);
+    }
+    /* Local build (2026-12-01): shelves this scan does not look for, such as the
+     * PS5 one. Their lines (id, name, accent) live in user/extra-systems.tsv and
+     * are added here on every scan; their games/<id>.tsv files are never
+     * rewritten by VitaOS. */
+    {
+        char ep[96];
+        snprintf(ep, sizeof(ep), "%suser/extra-systems.tsv", ROOT);
+        SceUID ef = sceIoOpen(ep, SCE_O_RDONLY, 0);
+        if (ef >= 0) {
+            int room = (int)sizeof(sys_text) - n - 2;
+            int got = room > 0 ? sceIoRead(ef, sys_text + n, room) : 0;
+            sceIoClose(ef);
+            if (got > 0) { n += got; if (sys_text[n - 1] != '\n') sys_text[n++] = '\n'; }
+        }
     }
     char sp[96];
     snprintf(sp, sizeof(sp), "%ssystems.tsv", ROOT);

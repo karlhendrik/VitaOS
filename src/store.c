@@ -13,6 +13,7 @@
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/devctl.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/sysmodule.h>
@@ -25,6 +26,7 @@
 #include "apps.h"
 #include "sfx.h"
 #include "store_headbin.h"
+#include "library.h"
 #include "../third_party/miniz/miniz.h"
 
 #define DIR "ux0:data/arcadehub/store"
@@ -51,10 +53,10 @@ static int napps, view[MAX_APPS], nview;
 static char *blob;
 /* The front page is "For you" (rows, like the Play Store), then Top charts,
  * then one grid per VitaDB type. */
-enum { C_FORYOU, C_TOP, C_UPDATES, C_SEARCH = 7, NCATS = 8 };
+enum { C_FORYOU, C_TOP, C_UPDATES, C_LOCAL, C_SEARCH = 8, NCATS = 9 };   /* C_LOCAL: what is on the card (ux0:downloads) */
 static int cat;
-static const char *const cat_names[] = {"For you", "Top charts", "Updates", "Games", "Ports", "Utilities", "Emulators", ""};      /* Search is drawn as a magnifying glass */
-static const char *const cat_types[] = {NULL, NULL, NULL, "1", "2", "4", "5", NULL};
+static const char *const cat_names[] = {"For you", "Top charts", "Updates", "Install", "Games", "Ports", "Utilities", "Emulators", ""};      /* Search is drawn as a magnifying glass */
+static const char *const cat_types[] = {NULL, NULL, NULL, NULL, "1", "2", "4", "5", NULL};
 static int sel, detail, chips, cur;                  /* cur: the app on the detail page (index into apps) */
 static float top;
 static int grow_sel = -1;
@@ -66,6 +68,8 @@ static volatile int want_catalog, installing = -1, job_stage, catalog_state;   /
 static volatile float job_frac;
 static char job_msg[128];
 static volatile int icon_queue[16], iq_head, iq_tail, shot_want = -1;
+static volatile int local_job = -1, local_done;      /* Install section: the item being installed; 1 when one ended */
+static void local_rescan(void);
 
 /* Titles that have caused trouble on this Vita: shown, never installed. */
 static int denied(const App *a) {
@@ -193,6 +197,7 @@ static int by_score(const void *a, const void *b) {
 
 static void filter(void) {
     nview = 0;
+    if (cat == C_LOCAL) { sel = 0; top = 0; local_rescan(); return; }   /* its own list, read off the main thread */
     if (cat == C_SEARCH) {
         for (int i = 0; i < napps; ++i)
             if ((score[i] = query[0] ? search_score(&apps[i], query) : 0)) view[nview++] = i;
@@ -451,6 +456,18 @@ static int extract_zip(const char *zip_path, const char *dest) {
 
 /* One string value out of sce_sys/param.sfo, by key. TITLE_ID for the
  * promoter, APP_VER (Sony's "NN.NN") for the update check below. */
+static int sfo_find(const unsigned char *sfo, int n, const char *key, char *out, int outmax) {   /* a param.sfo in memory */
+    if (n < 20 || memcmp(sfo, "\0PSF", 4)) return -1;
+    unsigned int keys = rd32(sfo + 8), data = rd32(sfo + 12), count = rd32(sfo + 16);
+    for (unsigned int i = 0; i < count && 20 + i * 16 + 16 <= (unsigned int)n; ++i) {
+        const unsigned char *e = sfo + 20 + i * 16;
+        unsigned int k = keys + rd16(e), v = data + rd32(e + 12);
+        if (k >= (unsigned int)n || v >= (unsigned int)n) continue;      /* a damaged file: no reading past it */
+        if (!strncmp((const char *)sfo + k, key, n - k)) { snprintf(out, outmax, "%.*s", (int)(n - v), (const char *)sfo + v); return 0; }
+    }
+    return -2;
+}
+
 static int sfo_value(const char *dir, const char *key, char *out, int outmax) {
     char path[300];
     snprintf(path, sizeof(path), "%s/sce_sys/param.sfo", dir);
@@ -459,14 +476,7 @@ static int sfo_value(const char *dir, const char *key, char *out, int outmax) {
     if (fd < 0) return fd;
     int n = sceIoRead(fd, sfo, sizeof(sfo));
     sceIoClose(fd);
-    if (n < 20 || memcmp(sfo, "\0PSF", 4)) return -1;
-    unsigned int keys = rd32(sfo + 8), data = rd32(sfo + 12), count = rd32(sfo + 16);
-    for (unsigned int i = 0; i < count && 20 + i * 16 + 16 <= (unsigned int)n; ++i) {
-        const unsigned char *e = sfo + 20 + i * 16;
-        const char *k = (const char *)sfo + keys + rd16(e);
-        if (!strcmp(k, key)) { snprintf(out, outmax, "%s", (const char *)sfo + data + rd32(e + 12)); return 0; }
-    }
-    return -2;
+    return sfo_find(sfo, n, key, out, outmax);
 }
 
 static int sfo_title_id(const char *dir, char *tid) { return sfo_value(dir, "TITLE_ID", tid, 10); }
@@ -653,23 +663,28 @@ static void install(App *a) {
 
 float store_job_frac(void) { return job_frac; }   /* the last download's progress, 0..1 */
 
+/* A folder ready for the promoter: its title ID (in tid), and the homebrew
+ * head.bin when it has none. VPKs once unpacked, and game folders as they are. */
+static int prepare_dir(const char *dir, char tid[10]) {
+    memset(tid, 0, 10);
+    if (sfo_title_id(dir, tid) < 0 || strlen(tid) != 9) return -3;
+    return write_head_bin(dir, tid);
+}
+
 /* For VitaOS's own update (update.c): unpack a VPK and write its head.bin,
  * ready for the promoter; the title ID comes back in tid. */
 int store_prepare_pkg(const char *vpk, const char *pkg, char tid[10]) {
     remove_tree(pkg);
     int rc = extract_zip(vpk, pkg);
     if (rc < 0) { remove_tree(pkg); return rc; }
-    memset(tid, 0, 10);
-    if (sfo_title_id(pkg, tid) < 0 || strlen(tid) != 9) { remove_tree(pkg); return -3; }
-    rc = write_head_bin(pkg, tid);
+    rc = prepare_dir(pkg, tid);
     if (rc < 0) remove_tree(pkg);
     return rc;
 }
 
-/* Install a prepared folder (used for the updater app, never VitaOS itself). */
-int store_install_dir(const char *pkg) {
-    int rc = promote(pkg);
-    if (rc < 0) return rc;
+/* After promote(): wait for the promoter to let go of the folder; its result.
+ * The folder has moved into ux0:app when it worked. */
+static int promote_wait(void) {
     for (int i = 0; i < 600; ++i) {
         int state = 0;
         if (scePromoterUtilityGetState(&state) < 0 || !state) break;
@@ -677,8 +692,236 @@ int store_install_dir(const char *pkg) {
     }
     int result = 0;
     scePromoterUtilityGetResult(&result);
-    remove_tree(pkg);
     return result;
+}
+
+/* Install a prepared folder (used for the updater app, never VitaOS itself). */
+int store_install_dir(const char *pkg) {
+    int rc = promote(pkg);
+    if (rc < 0) return rc;
+    rc = promote_wait();
+    remove_tree(pkg);
+    return rc;
+}
+
+/* ---------- Install: what was copied to ux0:downloads ---------- */
+
+/* VPKs and game or app folders (sce_sys/param.sfo and eboot.bin) put in
+ * ux0:downloads by FTP, USB or a browser, at the top or one folder down.
+ * Read on its own thread each time the Install section opens; the list is
+ * only drawn once that is done, and never rescanned while one installs. */
+#define LOCAL_MAX 48
+#define LOCAL_PKG DIR "/local-pkg"
+typedef struct {
+    char path[256], title[96], tid[10], icon[280];
+    unsigned long long size, need;                    /* on the card, and free space the install wants */
+    int is_vpk;
+} Local;
+static Local local[LOCAL_MAX];
+static volatile int nlocal, local_scan;               /* local_scan: 0 not yet, 1 looking, 2 done */
+static unsigned long long local_free = ~0ULL;          /* ux0: free space at the last look; ~0 unknown */
+
+static unsigned long long card_free(void) {
+    SceIoDevInfo info;
+    memset(&info, 0, sizeof(info));
+    return sceIoDevctl("ux0:", 0x3001, NULL, 0, &info, sizeof(info)) >= 0 ? info.free_size : ~0ULL;
+}
+
+static unsigned long long tree_size(const char *dir, int depth) {
+    SceUID d = depth < 12 ? sceIoDopen(dir) : -1;
+    if (d < 0) return 0;
+    unsigned long long total = 0;
+    SceIoDirent e;
+    char p[512];
+    for (;;) {
+        memset(&e, 0, sizeof(e));
+        if (sceIoDread(d, &e) <= 0) break;
+        snprintf(p, sizeof(p), "%s/%s", dir, e.d_name);
+        total += SCE_S_ISDIR(e.d_stat.st_mode) ? tree_size(p, depth + 1) : (unsigned long long)e.d_stat.st_size;
+    }
+    sceIoDclose(d);
+    return total;
+}
+
+/* A VPK's unpacked size, and its title and title ID from the param.sfo
+ * inside (miniz's inflater, into memory). Its own buffers: the worker may be
+ * unpacking with the shared ones. */
+static void vpk_info(Local *l) {
+    SceUID zip = sceIoOpen(l->path, SCE_O_RDONLY, 0);
+    if (zip < 0) return;
+    unsigned char *tail = malloc(64 * 1024), *cd = NULL, *in = NULL, *sfo = NULL;
+    SceOff size = sceIoLseek(zip, 0, SCE_SEEK_END);
+    unsigned int nt = size > 64 * 1024 ? 64 * 1024 : (unsigned int)size, cdsize = 0, cdpos = 0, count = 0;
+    int eocd = -1;
+    if (tail && size >= 22 && sceIoLseek(zip, size - nt, SCE_SEEK_SET) >= 0 && sceIoRead(zip, tail, nt) == (int)nt)
+        for (int i = (int)nt - 22; i >= 0; --i) if (rd32(tail + i) == 0x06054b50) { eocd = i; break; }
+    if (eocd >= 0) { count = rd16(tail + eocd + 10); cdsize = rd32(tail + eocd + 12); cdpos = rd32(tail + eocd + 16); }
+    if (cdsize && cdsize <= 4 * 1024 * 1024 && (cd = malloc(cdsize)) &&
+        sceIoLseek(zip, cdpos, SCE_SEEK_SET) >= 0 && sceIoRead(zip, cd, cdsize) == (int)cdsize) {
+        unsigned long long unpacked = 0;
+        unsigned int method = 0, csize = 0, usize = 0, local_off = 0, found = 0;
+        for (unsigned int k = 0, pos = 0; k < count && pos + 46 <= cdsize && rd32(cd + pos) == 0x02014b50; ++k) {
+            const unsigned char *h = cd + pos;
+            unsigned int nlen = rd16(h + 28);
+            unpacked += rd32(h + 24);
+            if (nlen == 17 && pos + 46 + nlen <= cdsize && !memcmp(h + 46, "sce_sys/param.sfo", 17)) {
+                method = rd16(h + 10); csize = rd32(h + 20); usize = rd32(h + 24); local_off = rd32(h + 42); found = 1;
+            }
+            pos += 46 + nlen + rd16(h + 30) + rd16(h + 32);
+        }
+        l->need = unpacked + 4 * 1024 * 1024;
+        unsigned char lh[30];
+        if (found && csize <= 64 * 1024 && usize <= 64 * 1024 && (method == 0 || method == 8) &&
+            sceIoLseek(zip, local_off, SCE_SEEK_SET) >= 0 && sceIoRead(zip, lh, 30) == 30 && rd32(lh) == 0x04034b50 &&
+            (in = malloc(csize + 1)) && (sfo = malloc(64 * 1024 + 1)) &&
+            sceIoLseek(zip, local_off + 30 + rd16(lh + 26) + rd16(lh + 28), SCE_SEEK_SET) >= 0 &&
+            sceIoRead(zip, in, csize) == (int)csize) {
+            size_t n = method == 0 ? (memcpy(sfo, in, csize), csize) : tinfl_decompress_mem_to_mem(sfo, usize, in, csize, 0);
+            if (n != TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) {
+                sfo_find(sfo, (int)n, "TITLE", l->title, sizeof(l->title));
+                sfo_find(sfo, (int)n, "TITLE_ID", l->tid, sizeof(l->tid));
+            }
+        }
+    }
+    free(tail); free(cd); free(in); free(sfo);
+    sceIoClose(zip);
+}
+
+static void local_add(const char *path, const char *name, int is_vpk, unsigned long long size) {
+    if (nlocal >= LOCAL_MAX) return;
+    Local *l = &local[nlocal];
+    memset(l, 0, sizeof(*l));
+    snprintf(l->path, sizeof(l->path), "%s", path);
+    if (is_vpk) {
+        l->is_vpk = 1;
+        l->size = size;
+        l->need = size * 2;                            /* until the zip says how big it unpacks */
+        vpk_info(l);
+        if (!l->title[0]) snprintf(l->title, sizeof(l->title), "%.*s", (int)strlen(name) - 4, name);
+    } else {
+        static unsigned char sfo[16 * 1024];
+        char p[300];
+        snprintf(p, sizeof(p), "%s/sce_sys/param.sfo", path);
+        SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
+        int n = fd >= 0 ? sceIoRead(fd, sfo, sizeof(sfo)) : 0;
+        if (fd >= 0) sceIoClose(fd);
+        sfo_find(sfo, n, "TITLE", l->title, sizeof(l->title));
+        sfo_find(sfo, n, "TITLE_ID", l->tid, sizeof(l->tid));
+        if (!l->title[0]) snprintf(l->title, sizeof(l->title), "%s", name);
+        l->size = tree_size(path, 0);
+        l->need = 16 * 1024 * 1024;                    /* it moves into ux0:app: head.bin, licence and room to spare */
+        snprintf(l->icon, sizeof(l->icon), "%s/sce_sys/icon0.png", path);
+        SceIoStat st;
+        if (sceIoGetstat(l->icon, &st) < 0) l->icon[0] = 0;
+    }
+    nlocal++;
+}
+
+static int is_game_dir(const char *dir) {
+    char p[300];
+    SceIoStat st;
+    snprintf(p, sizeof(p), "%s/eboot.bin", dir);
+    if (sceIoGetstat(p, &st) < 0) return 0;
+    snprintf(p, sizeof(p), "%s/sce_sys/param.sfo", dir);
+    return sceIoGetstat(p, &st) >= 0;
+}
+
+static void local_look(const char *dir, int depth) {
+    SceUID d = sceIoDopen(dir);
+    if (d < 0) return;
+    SceIoDirent e;
+    char p[256];
+    for (;;) {
+        memset(&e, 0, sizeof(e));
+        if (sceIoDread(d, &e) <= 0) break;
+        int n = strlen(e.d_name);
+        if (e.d_name[0] == '.' || snprintf(p, sizeof(p), "%s/%s", dir, e.d_name) >= (int)sizeof(p)) continue;
+        if (SCE_S_ISDIR(e.d_stat.st_mode)) {
+            if (is_game_dir(p)) local_add(p, e.d_name, 0, 0);
+            else if (depth == 0) local_look(p, 1);
+        } else if (n > 4 && !strcasecmp(e.d_name + n - 4, ".vpk")) local_add(p, e.d_name, 1, e.d_stat.st_size);
+    }
+    sceIoDclose(d);
+}
+
+static int local_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    nlocal = 0;
+    local_look("ux0:downloads", 0);
+    local_free = card_free();
+    local_scan = 2;
+    return sceKernelExitDeleteThread(0);
+}
+
+static void local_rescan(void) {
+    if (local_scan == 1 || local_job >= 0) return;    /* looking already, or one is being installed from the list */
+    local_scan = 1;
+    SceUID t = sceKernelCreateThread("store_local", local_thread, 0x10000100, 0x10000, 0, 0, NULL);
+    if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) local_scan = 0;
+}
+
+/* Why a title ID is not installed from here, or NULL. */
+static const char *tid_refused(const char *tid) {
+    if (strlen(tid) != 9) return "It has no title ID in sce_sys/param.sfo.";
+    if (!strcmp(tid, "VITAOS001") || !strncmp(tid, "MVZA", 4)) return "That's VitaOS itself: update it from Settings > VitaOS > Update.";
+    if (!strncmp(tid, "NPXS", 4)) return "That's a system app; it is not replaced from here.";
+    return NULL;
+}
+
+/* Worker: one item from the list. The source is only changed when it worked:
+ * the folder moves into ux0:app, the .vpk is deleted. */
+static void local_install(Local *l) {
+    char tid[10] = {0}, head[300], toast[120];
+    SceIoStat st;
+    int rc, wrote_head = 0;
+    const char *at = l->is_vpk ? LOCAL_PKG : l->path;
+    job_frac = 0;
+    unsigned long long room = card_free();
+    if (room < l->need) {
+        char a[32], b[32];
+        human_size(l->need, a, sizeof(a));
+        human_size(room, b, sizeof(b));
+        snprintf(job_msg, sizeof(job_msg), "Not enough space: needs %s, %s free", a, b);
+        job_stage = 9;
+        ui_toast(job_msg, C_BAD);
+        return;
+    }
+    if (l->is_vpk) {
+        job_stage = 2;
+        snprintf(job_msg, sizeof(job_msg), "Unpacking");
+        rc = store_prepare_pkg(l->path, LOCAL_PKG, tid);
+    } else {
+        job_stage = 3;
+        snprintf(head, sizeof(head), "%s/sce_sys/package/head.bin", l->path);
+        wrote_head = sceIoGetstat(head, &st) < 0;
+        rc = prepare_dir(l->path, tid);
+    }
+    if (rc >= 0 && tid_refused(tid)) rc = -3;
+    if (rc >= 0) {
+        job_stage = 3;
+        snprintf(job_msg, sizeof(job_msg), "Installing %s", tid);
+        rc = promote(at);
+        if (rc >= 0) rc = promote_wait();
+    }
+    if (l->is_vpk) remove_tree(LOCAL_PKG);
+    if (rc < 0) {
+        if (wrote_head && sceIoGetstat(at, &st) >= 0) {   /* the folder as it was: no head.bin of ours */
+            sceIoRemove(head);
+            snprintf(head, sizeof(head), "%s/sce_sys/package", l->path);
+            sceIoRmdir(head);                          /* only goes if it is empty */
+        }
+        snprintf(job_msg, sizeof(job_msg), "Could not install %.60s (0x%08X)", l->title, rc);
+        job_stage = 9;
+        ui_toast(job_msg, C_BAD);
+        return;
+    }
+    if (l->is_vpk) sceIoRemove(l->path);
+    snprintf(job_msg, sizeof(job_msg), "Installed %s", tid);
+    job_stage = 4;
+    library_rescan_wanted = 1;                         /* games show up in Play */
+    apps_prewarm();                                   /* and apps at the top of Apps */
+    snprintf(toast, sizeof(toast), "Installed %.80s", l->title);
+    ui_toast(toast, C_OK);
 }
 
 static int worker(SceSize args, void *argp) {
@@ -696,6 +939,11 @@ static int worker(SceSize args, void *argp) {
             else if (queue_n) queue_failed++;
             installing = -1;
             if (queue_i < queue_n) continue;
+        }
+        if (local_job >= 0) {                          /* Install: one from ux0:downloads */
+            local_install(&local[local_job]);
+            local_job = -1;
+            local_done = 1;
         }
         if (want_catalog) {
             want_catalog = 0;
@@ -738,7 +986,7 @@ static int worker(SceSize args, void *argp) {
                 }
             }
             iq_tail++;
-            if (installing >= 0 || shot_want >= 0) break;  /* an install, or the open page's pictures, go first */
+            if (installing >= 0 || local_job >= 0 || shot_want >= 0) break;  /* an install, or the open page's pictures, go first */
         }
         sceKernelWaitSema(wake, 1, NULL);
     }
@@ -868,7 +1116,7 @@ int store_updates_count(void) { return updates_n; }
 int store_update_all_ask(int ask);
 int store_update_all(void) { return store_update_all_ask(1); }
 int store_update_all_ask(int ask) {
-    if (updates_n <= 0 || installing >= 0 || queue_i < queue_n) return 0;
+    if (updates_n <= 0 || installing >= 0 || local_job >= 0 || queue_i < queue_n) return 0;
     /* Home asks before the Store tab was ever opened: the checked list is still
      * waiting to be swapped in (2026-10-02: "1 update", then "nothing to update"). */
     if (spare_ready) swap_in();
@@ -1040,6 +1288,8 @@ const char *store_hint(void) {
         return drop ? "X install    /\\ send game files    O back" : "X install    O back";
     }
     if (chips) return "\xE2\x86\x90 \xE2\x86\x92  section    X back to the apps    L R tabs";
+    if (cat == C_LOCAL) return nlocal && local_scan == 2 ? "X install    [] look again    O downloads    L R tabs"
+                                                         : "[] look again    O downloads    L R tabs";
     if (cat == C_SEARCH) return nview ? "X details    /\\ new search    [] refresh    O downloads    L R tabs"
                                       : "X search    [] refresh    O downloads    L R tabs";
     if (cat == C_FORYOU) return "X details    \xE2\x86\x91 \xE2\x86\x93 rows    [] refresh    O downloads    L R tabs";
@@ -1061,7 +1311,7 @@ static int detail_page(const Input *in, unsigned int p) {
         char where[160];
         if (drop_target(a, where, sizeof(where))) { drop_open(where, a->name); return 1; }
     }
-    if (p & SCE_CTRL_CROSS && installing < 0 && job_stage != 4) {
+    if (p & SCE_CTRL_CROSS && installing < 0 && local_job < 0 && job_stage != 4) {
         int is_vpk = strlen(a->url) > 4 && !strcasecmp(a->url + strlen(a->url) - 4, ".vpk");
         if (!strcmp(a->titleid, "VITAOS001") || !strncmp(a->titleid, "MVZA", 4))
             ui_message("That's VitaOS itself", "Update VitaOS from Settings > VitaOS > Update: it closes, installs and comes back.");
@@ -1332,6 +1582,74 @@ static void category_grid(const Input *in, unsigned int p) {
     }
 }
 
+/* Install: X on a row from ux0:downloads. Refused before anything is touched
+ * when it is VitaOS or a system app, or will not fit on the card. */
+static void local_ask(int i) {
+    Local *l = &local[i];
+    if (installing >= 0 || queue_i < queue_n || local_job >= 0) { ui_toast("Another install is running", C_ACCENT); return; }
+    const char *no = l->tid[0] ? tid_refused(l->tid) : NULL;
+    if (no) { ui_message("Not installing this one", no); return; }
+    char msg[320], a[32], b[32];
+    if (local_free != ~0ULL && l->need > local_free) {
+        human_size(l->need, a, sizeof(a));
+        human_size(local_free, b, sizeof(b));
+        snprintf(msg, sizeof(msg), "%s needs about %s free on the memory card and there is %s. Free some space (Settings > Storage), then try again.",
+                 l->title, a, b);
+        ui_message("Not enough space", msg);
+        return;
+    }
+    human_size(l->size, a, sizeof(a));
+    snprintf(msg, sizeof(msg), "Install %s (%s)?\n%s", l->title, a,
+             l->is_vpk ? "The .vpk is deleted once it is installed." : "The folder moves into ux0:app.");
+    if (!ui_confirm("Install", msg)) return;
+    snprintf(job_msg, sizeof(job_msg), "Waiting");
+    job_stage = 1; job_frac = 0;
+    local_job = i;
+    kick();
+}
+
+/* What is in ux0:downloads: one row each, like Top charts. */
+static void local_page(const Input *in, unsigned int p) {
+    static unsigned int drawn;                         /* back after the Store was off screen: look again */
+    if (ui_frames() - drawn > 2) local_rescan();
+    int n = local_scan == 2 ? nlocal : 0, rows = n;
+    if (sel >= rows) sel = rows - 1;
+    if (sel < 0) sel = 0;
+    if (!chips) {
+        if (p & SCE_CTRL_UP) { if (sel > 0) sel--; else chips = 1; }
+        if (p & SCE_CTRL_DOWN && sel + 1 < rows) sel++;
+    }
+    static GridScroll gs;
+    if (!chips) grid_scroll(&gs, &sel, 1, rows, 5, 74, in);
+    if (in->tapped && in->tap_y > 116) {
+        int k = (int)(gs.top + (in->tap_y - 120) / 74.0f);
+        if (k >= 0 && k < rows) { sel = k; p |= SCE_CTRL_CROSS; }
+    }
+    if (p & SCE_CTRL_CROSS && sel < n) local_ask(sel);
+    for (int k = 0; k < rows; ++k) {
+        float y = 120 + (k - gs.top) * 74;
+        if (y < 110 - 74 || y > H - 40) continue;
+        int x = 40, on = k == sel && !chips;
+        if (on) draw_round_rect(x - 10, y - 4, 900, 70, 14, RGBA8(255, 255, 255, 18));
+        Local *l = &local[k];
+        draw_app_icon(l->icon, x, y + 4, 54, l->title, 0);
+        text_fit(on ? bold : font, x + 70, (int)y + 26, C_TEXT, 16, l->title, 520);
+        char sz[32], sub[340];
+        human_size(l->size, sz, sizeof(sz));
+        snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s%s%s  \xC2\xB7  %s", l->is_vpk ? "VPK" : "Game folder", l->tid,
+                 l->tid[0] ? "  \xC2\xB7  " : "", sz, l->path);
+        text_fit(font, x + 70, (int)y + 46, C_FAINT, 13, sub, 560);
+        if (local_job == k) {                      /* the store's progress: message and bar */
+            text_fit(font, x + 640, (int)y + 30, C_TEXT, 13, job_msg, 230);
+            draw_bar(x + 640, (int)y + 40, 230, 5, job_stage == 3 ? ui_pulse() : job_frac, C_ACCENT);
+        } else text_right(font, x + 870, (int)y + 36, C_ACCENT, 13, on ? "X Install" : "Install");
+    }
+    float ey = 120 + 30;
+    if (local_scan != 2) text(font, 40, (int)ey, C_DIM, 16, "Looking in ux0:downloads\xE2\x80\xA6");
+    else if (!n) text(font, 40, (int)ey, C_DIM, 16, "Copy a .vpk or a game folder to ux0:downloads to install it here.");
+    drawn = ui_frames();                               /* after any dialog above, which runs frames of its own */
+}
+
 int store_update(const Input *in) {
     STAGE("store: update");
     inst_budget = 3;
@@ -1339,15 +1657,23 @@ int store_update(const Input *in) {
     if (spare_ready && installing < 0 && !detail) { iq_tail = iq_head; swap_in(); }
     if (detail) return detail_page(in, p);
 
+    if (local_done) {                                 /* an Install finished: the list and the Installed marks again */
+        local_done = 0;
+        for (int i = 0; i < napps; ++i) apps[i].inst = 0;
+        local_rescan();
+    }
+    if (p & SCE_CTRL_SQUARE && cat == C_LOCAL) { local_rescan(); ui_toast("Looking in ux0:downloads", C_ACCENT); p &= ~SCE_CTRL_SQUARE; }
     if (p & SCE_CTRL_SQUARE) { want_catalog = 1; kick(); ui_toast("Refreshing the store", C_ACCENT); }
     if (catalog_state == 3 && (p & SCE_CTRL_SQUARE)) catalog_state = 1;
-    if (p & SCE_CTRL_TRIANGLE && cat >= 2 && cat != C_SEARCH) { sort_new = !sort_new; filter(); ui_toast(sort_new ? "Newest first" : "Most popular first", C_ACCENT); }
+    if (p & SCE_CTRL_TRIANGLE && cat >= 2 && cat != C_SEARCH && cat != C_LOCAL) { sort_new = !sort_new; filter(); ui_toast(sort_new ? "Newest first" : "Most popular first", C_ACCENT); }
     if (p & SCE_CTRL_CIRCLE) return 0;                              /* to the downloads list */
-    if (!napps) {
+    /* No catalogue (no Wi-Fi): the message, and the chips, so Install still works offline */
+    int offline = !napps && cat != C_LOCAL;
+    if (offline) {
         text(font, 40, 150, C_DIM, 18, catalog_state == 3 ? "The store could not be reached. [] tries again." : "Loading the store\xE2\x80\xA6");
-        return 1;
+        if (p & SCE_CTRL_UP) chips = 1;
     }
-    if (!nrow[1]) build_rows();
+    if (!nrow[1] && napps) build_rows();
     /* the section chips: UP from the top reaches them, left/right switch, DOWN (or X) goes back */
     if (chips) {
         if (p & SCE_CTRL_LEFT && cat > 0) { cat--; filter(); }
@@ -1382,7 +1708,11 @@ int store_update(const Input *in) {
         search_open_store(query);            /* (Sony's dialog sent him to Home, 2026-10-01) */
         p = 0; in2.tapped = 0;
     }
-    if (cat == C_FORYOU) {
+    if (offline) {
+    } else if (cat == C_LOCAL) {
+        ui_theme_default();
+        local_page(&in2, p);
+    } else if (cat == C_FORYOU) {
         ui_theme_default();
         for_you(&in2, p);
     } else if (cat == C_UPDATES && !nview) {

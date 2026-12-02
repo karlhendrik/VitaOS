@@ -151,6 +151,7 @@ static void release_ps(void);
  * from waking the Vita out of sleep (playtest 2026-09-25). So the lock goes
  * as the console suspends and comes back once it is awake again. */
 static volatile int ps_relock;
+static volatile int app_back;                         /* awake again, or back from LiveArea: check ux0:app */
 
 static int power_cb(int notify_id, int notify_count, int info, void *common) {
     (void)notify_id; (void)notify_count; (void)common;
@@ -158,7 +159,7 @@ static int power_cb(int notify_id, int notify_count, int info, void *common) {
         lock_ps(0);
         ps_relock = 1;
     }
-    if (info & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME)) ps_relock = 2;
+    if (info & (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME)) { ps_relock = 2; app_back = 1; }
     return 0;
 }
 
@@ -424,8 +425,27 @@ static int lib_applied;
 
 static int lib_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
-    lib_done = library_scan(&lib_found);
+    int n = library_scan(&lib_found);
+    if (n >= 0) library_app_sig_save();              /* what ux0:app looked like for this scan */
+    lib_done = n;
     return sceKernelExitDeleteThread(0);
+}
+
+/* Back in front: ux0:app compared with how it was at the last scan (one
+ * directory read, on a thread). Changed (PKGj, VitaShell): Play looks again. */
+static volatile int appsig_busy;
+static int appsig_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    if (library_app_sig_changed()) library_rescan_wanted = 1;
+    appsig_busy = 0;
+    return sceKernelExitDeleteThread(0);
+}
+
+static void appsig_check(void) {
+    if (appsig_busy) return;
+    appsig_busy = 1;
+    SceUID t = sceKernelCreateThread("app_sig", appsig_thread, 0x10000100, 0x4000, 0, 0, NULL);
+    if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) appsig_busy = 0;
 }
 
 static void lib_start(void) {
@@ -540,7 +560,7 @@ static volatile int topup_added = -1, wiki_added;
 static int topup_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
     int ours = library_is_ours();
-    if (ours == 0) topup_added = library_topup_vita();
+    if (ours == 0) { topup_added = library_topup_vita(); library_app_sig_save(); }
     else while (ours > 0 && lib_done < 0) sceKernelDelayThread(500 * 1000);   /* its own rescan rewrites the file first */
     /* then box art from Wikipedia for Vita games with no readable picture,
      * once Wi-Fi is up (it can take a minute after boot) */
@@ -766,6 +786,20 @@ int main(void) {
             if (last && now - last > frame_worst) frame_worst = now - last;
             last = now;
             cur_tab = tab;
+        }
+        {                                        /* back in front: out of standby, or from LiveArea */
+            static SceUInt64 seen;
+            SceUInt64 now = sceKernelGetProcessTimeWide();
+            if (seen && now - seen > 3000000ULL) app_back = 1;   /* no frame for 3 s: we were not in front */
+            seen = now;
+            if (frame_no % 30 == 0) {
+                SceAppMgrAppState st;
+                SceAppMgrSystemEvent ev;
+                memset(&st, 0, sizeof(st));
+                if (_sceAppMgrGetAppState(&st, sizeof(st), 0x03150021) >= 0 && st.systemEventNum &&
+                    sceAppMgrReceiveSystemEvent(&ev) >= 0 && ev.systemEvent == SCE_APPMGR_SYSTEMEVENT_ON_RESUME) app_back = 1;
+            }
+            if (app_back) { app_back = 0; appsig_check(); }
         }
         STAGE("input");
         ui_read_input(&in);

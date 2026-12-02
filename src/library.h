@@ -25,6 +25,9 @@ int library_user_choice(const char *tid);
 int library_set_user_choice(const char *tid, int where);   /* < 0: could not be saved */
 /* An Adrenaline bubble's game (from its data/boot.bin); 0 if tid is not one. */
 extern volatile int library_rescan_wanted;   /* set by Apps; the main loop rescans */
+/* ux0:app's signature (entries + names), saved after each scan; blocking, one dir read. */
+void library_app_sig_save(void);
+int library_app_sig_changed(void);           /* 1: something was installed or deleted since */
 int library_bubble_target(const char *tid, char *out, int max);
 
 int library_bubble_for(const char *game_path, char *tid_out);   /* tid_out: 10 bytes */
