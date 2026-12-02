@@ -20,6 +20,7 @@
 #include <psp2/promoterutil.h>
 
 #include "store.h"
+#include "clocks.h"
 #include "threads.h"
 #include "search.h"
 #include "drop.h"
@@ -408,7 +409,15 @@ static int extract_entry(SceUID zip, unsigned int off, unsigned int method, unsi
     return rc;
 }
 
+static int extract_zip_run(const char *zip_path, const char *dest);
+/* Unzipping is the CPU-heavy part of an install: high clocks for it (clocks.c). */
 static int extract_zip(const char *zip_path, const char *dest) {
+    clocks_work_begin();
+    int rc = extract_zip_run(zip_path, dest);
+    clocks_work_end();
+    return rc;
+}
+static int extract_zip_run(const char *zip_path, const char *dest) {
     SceUID zip = sceIoOpen(zip_path, SCE_O_RDONLY, 0);
     if (zip < 0) return zip;
     SceOff size = sceIoLseek(zip, 0, SCE_SEEK_END);

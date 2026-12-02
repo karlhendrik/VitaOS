@@ -48,6 +48,7 @@
 #include "movies.h"
 #include "music.h"
 #include "sfx.h"
+#include "clocks.h"
 #include "video.h"
 #include "hometab.h"
 #include "search.h"
@@ -673,6 +674,8 @@ static void t_write(void) {
 
 int main(void) {
     start_mark("main");
+    clocks_init();                           /* 444/222 until the first screen is up (clocks.c) */
+    start_mark(scePowerGetArmClockFrequency() >= 444 ? "clocks up 444/222" : "clocks unchanged");
     ssl_threads_init();                      /* before any thread: OpenSSL 1.0.2 needs its locks (ssl_locks.c) */
     /* VitaOS's own folders, before anything reads or saves there. Until 1.9.0
      * nothing made user/ on a fresh install (only a few Settings switches
@@ -783,7 +786,7 @@ int main(void) {
     for (;;) {
         ++frame_no;
         if (frame_no == 2) start_mark("first frame drawn");
-        if (frame_no >= 4 && t_n < 32 && (!ui_images_busy() || frame_no == 900)) { start_mark(frame_no == 900 ? "pictures still loading after 900 frames" : "first screen's pictures all in"); t_write(); }
+        if (frame_no >= 4 && t_n < 32 && (!ui_images_busy() || frame_no == 900)) { start_mark(frame_no == 900 ? "pictures still loading after 900 frames" : "first screen's pictures all in"); t_write(); clocks_boot_done(); }
         if (frame_no % 60 == 0) tabs_build();         /* Settings may have hidden or shown one */
         {                                        /* frame timing, logged by the watchdog; at the top so */
             static SceUInt64 last;              /* early-out paths (search) are measured too */
@@ -867,6 +870,8 @@ int main(void) {
 
         music_tick(&in);           /* the next track, whatever tab is open */
         sfx_ambient(tab == T_HOME && video_owner() == OWN_NONE);   /* only when nothing else plays */
+        clocks_video((video_owner() == OWN_PREVIEW || video_owner() == OWN_MOVIE) && !video_paused());   /* not for songs */
+        if (frame_no == 900) clocks_boot_done();          /* in case the start-up log never got written */
         ui_begin_frame();
         const char *hint = "", *context = "";
         ui_theme_default();                      /* tabs with art override this below */
