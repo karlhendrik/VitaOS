@@ -770,6 +770,11 @@ int main(void) {
         if (sceIoRead(lt, b, 3) > 0 && atoi(b) >= 0 && atoi(b) < NTABS) tab = atoi(b);
         sceIoClose(lt);
     }
+    /* A power-on starts at Home. Power off and Restart are buttons on the
+     * Settings tab, so the last tab before every shutdown was Settings and
+     * every boot opened there. The last tab still comes back when VitaOS
+     * restarts within a session (after a game). */
+    if (cold || tab == T_SETTINGS) tab = T_HOME;
     tabs_build();
     if (vis_index(tab) < 0) tab = T_HOME;             /* the last tab was hidden since */
     start_mark("threads, tabs");
