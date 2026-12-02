@@ -72,7 +72,7 @@ static int ours(const char *path) {
  * said "end frame" only because that is where the main thread waits: the
  * thread that actually crashed was often another one. The notes needed sit in
  * the first few KB of the unpacked dump. */
-typedef struct { char thread[32], why[24]; unsigned int pc, lr; int in_app; } Fault;
+typedef struct { char thread[32], why[24]; unsigned int pc, lr; int in_app, mods_seen, has_app; } Fault;
 
 static unsigned int rd32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24; }
 
@@ -141,11 +141,13 @@ static int read_fault(const char *path, Fault *f) {
     }
     /* Offsets into VitaOS's own code segment, when the address is in it. */
     if (md && msz >= 8) {
+        f->mods_seen = 1;
         unsigned int n = rd32(md + 4), off = 8;
         for (unsigned int i = 0; i < n && off <= msz && msz - off >= 0x50; ++i) {
             unsigned int segs = rd32(md + off + 0x4c);
             const char *name = (const char *)md + off + 0x24;
             if (segs > 4 || msz - off < 0x50 + segs * 0x14 + 0x10) break;
+            if (!strncmp(name, "vitaos", 6)) f->has_app = 1;
             if (!strncmp(name, "vitaos", 6) && segs) {
                 unsigned int start = rd32(md + off + 0x50 + 8), size = rd32(md + off + 0x50 + 12);
                 if (f->pc >= start && f->pc < start + size) { f->pc -= start; f->in_app |= 1; }
@@ -191,7 +193,13 @@ static int finder(SceSize args, void *argp) {
         if (first_run) continue;
         char path[160];
         snprintf(path, sizeof(path), "ux0:data/%s", e.d_name);
-        if (ours(path)) snprintf(newest, sizeof(newest), "%s", e.d_name);
+        /* The title ID alone is not enough: a game started from VitaOS can
+         * hold "VITAOS001" in its memory too (upstream crash report 34 was a
+         * Unity game's own crash, thread Unity_Startup, pc 0). When the dump
+         * lists its modules, VitaOS's must be one of them. */
+        Fault mf;
+        if (ours(path) && (read_fault(path, &mf), !mf.mods_seen || mf.has_app))
+            snprintf(newest, sizeof(newest), "%s", e.d_name);
     }
     if (out >= 0) sceIoClose(out);
     sceIoDclose(d);
