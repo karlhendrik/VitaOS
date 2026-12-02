@@ -555,7 +555,7 @@ draw:
         vita2d_draw_rectangle(0, 64 + k * 40, W, 40, RGBA8(21, 24, 33, 40 + k * 16));
     for (int k = 0; k < 10; ++k)
         vita2d_draw_rectangle(k * 50, 64, 50, H - 104, RGBA8(21, 24, 33, 150 - k * 15));
-    ui_ambient(0.6f);
+    ui_ambient(0.85f);            /* local build: stock is 0.6 */
 
     if (it->kind == K_WEEK) week_big();
     else {

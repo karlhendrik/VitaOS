@@ -804,26 +804,30 @@ void ui_ambient(float strength) {
     float t = frames / 60.0f;
     unsigned int acc = ui_accent, cool = RGBA8(90, 120, 255, 255), warm = RGBA8(200, 90, 255, 255);
     vita2d_texture *g = ui_glow();
+    /* Local build (2026-12-01): more motion and more light than stock. The
+     * glows travel further and faster, there is a third ribbon higher up, the
+     * ribbons roll quicker, and there are more motes. Stock values: git history. */
     static const float B[3][6] = {            /* x, y, size, speed, phase, which colour */
-        {0.20f, 0.30f, 620, 0.050f, 0.0f, 0}, {0.82f, 0.62f, 560, 0.037f, 2.1f, 1}, {0.55f, 1.02f, 700, 0.029f, 4.0f, 2}};
+        {0.20f, 0.30f, 660, 0.078f, 0.0f, 0}, {0.82f, 0.62f, 600, 0.058f, 2.1f, 1}, {0.55f, 1.02f, 740, 0.046f, 4.0f, 2}};
     for (int i = 0; i < 3; ++i) {
-        float cx = W * (B[i][0] + 0.09f * sinf(t * B[i][3] * 6.28f + B[i][4])) - 26 * ui_tilt_x;
-        float cy = H * (B[i][1] + 0.07f * cosf(t * B[i][3] * 5.0f + B[i][4])) + 18 * ui_tilt_y;
-        float sz = B[i][2] * (0.92f + 0.08f * sinf(t * 0.21f + i));
+        float cx = W * (B[i][0] + 0.15f * sinf(t * B[i][3] * 6.28f + B[i][4])) - 30 * ui_tilt_x;
+        float cy = H * (B[i][1] + 0.11f * cosf(t * B[i][3] * 5.0f + B[i][4])) + 22 * ui_tilt_y;
+        float sz = B[i][2] * (0.90f + 0.12f * sinf(t * 0.33f + i));
         unsigned int c = B[i][5] == 0 ? acc : B[i][5] == 1 ? cool : warm;
-        draw_soft(g, cx, cy, sz, sz * 0.72f, with_alpha(c, (i == 0 ? 46 : 30) * strength));
+        draw_soft(g, cx, cy, sz, sz * 0.72f, with_alpha(c, (i == 0 ? 66 : 44) * strength));
     }
-    ribbon(t, H * 0.70f + 10 * ui_tilt_y, 26, 5.2f, 0.22f, 34, acc, 34 * strength);
-    ribbon(t + 40, H * 0.78f + 14 * ui_tilt_y, 20, 3.7f, -0.16f, 26, cool, 24 * strength);
-    enum { MOTES = 22 };
+    ribbon(t + 80, H * 0.58f + 8 * ui_tilt_y, 30, 2.9f, 0.19f, 22, warm, 20 * strength);
+    ribbon(t, H * 0.70f + 10 * ui_tilt_y, 30, 5.2f, 0.36f, 36, acc, 48 * strength);
+    ribbon(t + 40, H * 0.78f + 14 * ui_tilt_y, 24, 3.7f, -0.27f, 28, cool, 36 * strength);
+    enum { MOTES = 36 };
     for (int i = 0; i < MOTES; ++i) {                /* rise slowly, wrap, twinkle */
         unsigned int h = (unsigned int)i * 2654435761u;
-        float sp = 6 + (h >> 8 & 15), x0 = (h >> 12 & 1023) / 1023.0f * W;
+        float sp = 9 + (h >> 8 & 15) * 1.4f, x0 = (h >> 12 & 1023) / 1023.0f * W;
         float y = H + 20 - fmodf(t * sp + (h >> 3 & 511), H + 40);
         float x = x0 + 14 * sinf(t * 0.4f + i) - (6 + (h >> 20 & 3) * 4) * ui_tilt_x;   /* bigger motes are nearer */
         float tw = 0.5f + 0.5f * sinf(t * (0.8f + (h & 7) * 0.15f) + i * 1.7f);
         float r = 1.0f + (h >> 20 & 3) * 0.5f;
-        vita2d_draw_fill_circle(x, y, r, with_alpha(RGBA8(220, 230, 255, 255), (40 + 90 * tw) * strength));
+        vita2d_draw_fill_circle(x, y, r, with_alpha(RGBA8(220, 230, 255, 255), (55 + 110 * tw) * strength));
     }
 }
 
