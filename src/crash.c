@@ -24,7 +24,7 @@
 
 #define SEEN "ux0:data/arcadehub/user/crash-seen.txt"
 #define OFF "ux0:data/arcadehub/user/crash-report.off"
-#define ISSUES "https://github.com/hotdog-face/VitaOS/issues/new"
+#define ISSUES "https://github.com/karlhendrik/VitaOS/issues/new"
 
 typedef struct { char magic[8]; char version[16]; char stage[64]; unsigned int frames; } Stage;
 static Stage last;                       /* what the previous run was doing when it stopped */
