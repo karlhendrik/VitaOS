@@ -10,6 +10,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include "files.h"
 #include "shared/fileops.h"
+#include "threads.h"
 
 typedef struct {
     char name[256];
@@ -192,7 +193,7 @@ static int reader(SceSize args, void *argp) {
 static void load(Pane *p, const char *keep) {
     if (reader_sema < 0) {
         reader_sema = sceKernelCreateSema("files_read", 0, 0, 2, NULL);
-        SceUID t = sceKernelCreateThread("files_reader", reader, 0x10000100, 0x8000, 0, 0, NULL);
+        SceUID t = sceKernelCreateThread("files_reader", reader, 0x10000100, 0x8000, 0, CPU_WORK, NULL);
         if (t >= 0) sceKernelStartThread(t, 0, NULL);
     }
     snprintf(p->keep, sizeof(p->keep), "%s", keep ? keep : "");

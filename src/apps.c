@@ -21,6 +21,7 @@
 #include "camera.h"
 #include "memo.h"
 #include "store.h"
+#include "threads.h"
 
 #define MAX_APPS 400
 #define COLS 6
@@ -218,7 +219,7 @@ static int scan_thread(SceSize args, void *argp) {
 void apps_prewarm(void) {
     if (scanning) return;
     scanning = 1;
-    SceUID t = sceKernelCreateThread("apps_scan", scan_thread, 0x10000100, 0x8000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("apps_scan", scan_thread, 0x10000100, 0x8000, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) scanning = 0;
 }
 

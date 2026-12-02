@@ -100,7 +100,7 @@ static int worker(SceSize args, void *argp) {
 }
 
 void weather_init(void) {
-    SceUID t = sceKernelCreateThread("weather", worker, 0x10000100, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("weather", worker, 0x10000100, NET_STACK, 0, CPU_WORK, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }
 

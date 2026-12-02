@@ -18,6 +18,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include "memo.h"
 #include "video.h"
+#include "threads.h"
 
 #define DIR_ "ux0:data/arcadehub/memos"
 #define RATE 16000
@@ -162,7 +163,7 @@ static void rec_start(void) {
     rec_bytes = 0;
     rec_peak = 0;
     rec_run = 1;
-    rec_thread = sceKernelCreateThread("memo_rec", rec_main, 0x10000100, 0x8000, 0, 0, NULL);
+    rec_thread = sceKernelCreateThread("memo_rec", rec_main, 0x10000100, 0x8000, 0, CPU_AUDIO, NULL);
     if (rec_thread < 0 || sceKernelStartThread(rec_thread, 0, NULL) < 0) rec_run = 0;
 }
 
@@ -235,7 +236,7 @@ static void play_start(int i) {
     play_len = memos[i].bytes;
     play_run = 1;
     playing_idx = i;
-    play_thread = sceKernelCreateThread("memo_play", play_main, 0x10000100, 0x8000, 0, 0, NULL);
+    play_thread = sceKernelCreateThread("memo_play", play_main, 0x10000100, 0x8000, 0, CPU_AUDIO, NULL);
     if (play_thread < 0 || sceKernelStartThread(play_thread, 0, NULL) < 0) { play_run = 0; play_thread = -1; playing_idx = -1; }
 }
 

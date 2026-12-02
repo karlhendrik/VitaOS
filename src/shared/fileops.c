@@ -15,6 +15,7 @@
 #include "fileops.h"
 #include "sha256.h"
 #include "fetch.h"
+#include "../threads.h"
 
 #define ERR_EXIST   ((int)0x80010011)   /* SCE_ERROR_ERRNO_EEXIST */
 #define ERR_POLICY  ((int)0x80AB0001)   /* refused by fo_can_* */
@@ -297,7 +298,7 @@ int fo_put(int s, const char *path, unsigned long long size, char *out, int max)
     sha256_init(&pp->h);
     pp->full = sceKernelCreateSema("vabridge_full", 0, 0, 2, NULL);
     pp->empty = sceKernelCreateSema("vabridge_empty", 0, 2, 2, NULL);
-    SceUID writer = sceKernelCreateThread("vabridge_writer", put_writer, 0x10000100, 0x2000, 0, 0, NULL);
+    SceUID writer = sceKernelCreateThread("vabridge_writer", put_writer, 0x10000100, 0x2000, 0, CPU_ANY, NULL);
     int rc = pp->full < 0 ? pp->full : pp->empty < 0 ? pp->empty : writer, started = 0;
     if (rc >= 0) { rc = sceKernelStartThread(writer, sizeof(pp), &pp); started = rc >= 0; }
 
@@ -635,7 +636,7 @@ int fo_job_start(int kind, const char *src, const char *dst) {
     job.state = ST_RUNNING;
     /* Below the bridge's own priority, so status and screenshots stay quick
      * while a long copy runs. */
-    SceUID t = sceKernelCreateThread("vabridge_job", job_main, 0x10000110, 0x10000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("vabridge_job", job_main, 0x10000110, 0x10000, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) {
         if (t >= 0) sceKernelDeleteThread(t);
         job.rc = t < 0 ? t : ERR_NOMEM;

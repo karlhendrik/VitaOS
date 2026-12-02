@@ -27,6 +27,7 @@
 #include "weather.h"
 #include "sfx.h"
 #include "storage.h"
+#include "threads.h"
 
 #define BRIGHT_MIN 21
 #define BRIGHT_MAX 65536
@@ -686,7 +687,7 @@ void settings_update(const Input *in) {
     wanted_until = now + 3000000;
     if (!last) {
         last = now;
-        SceUID t = sceKernelCreateThread("settings_refresh", refresher, 0x10000110, 0x8000, 0, 0, NULL);
+        SceUID t = sceKernelCreateThread("settings_refresh", refresher, 0x10000110, 0x8000, 0, CPU_WORK, NULL);
         if (t >= 0) sceKernelStartThread(t, 0, NULL);
     }
     build_rows();

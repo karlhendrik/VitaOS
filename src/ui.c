@@ -22,6 +22,7 @@
 #include "ui.h"
 #include "lang.h"
 #include "video.h"
+#include "threads.h"
 
 UiFont *font, *bold;
 
@@ -407,7 +408,7 @@ vita2d_texture *ui_image(const char *path) {
     if (img_sema < 0) {
         img_sema = sceKernelCreateSema("img_wake", 0, 0, 1, NULL);
         img_lock = sceKernelCreateSema("img_lock", 0, 1, 1, NULL);
-        SceUID t = sceKernelCreateThread("img_loader", img_worker, 0x10000110, 0x10000, 0, 0, NULL);   /* below the UI */
+        SceUID t = sceKernelCreateThread("img_loader", img_worker, 0x10000110, 0x10000, 0, CPU_DECODE, NULL);   /* below the UI */
         if (t >= 0) sceKernelStartThread(t, 0, NULL);
     }
     int victim = -1;
@@ -701,7 +702,7 @@ void ui_save(const char *path, const void *data, int len, int append) {
     if (save_sema < 0) {
         save_lock = sceKernelCreateSema("save_lock", 0, 1, 1, NULL);
         save_sema = sceKernelCreateSema("save_wake", 0, 0, 1, NULL);
-        SceUID t = sceKernelCreateThread("saver", save_worker, 0x10000100, 0x4000, 0, 0, NULL);
+        SceUID t = sceKernelCreateThread("saver", save_worker, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
         if (t >= 0) sceKernelStartThread(t, 0, NULL);
     }
     char *copy = malloc(len > 0 ? len : 1);

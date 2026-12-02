@@ -24,6 +24,7 @@
 #include "lang.h"
 #include <psp2/rtc.h>
 #include <psp2/power.h>
+#include "threads.h"
 
 enum { K_GAME, K_MOVIE, K_MUSIC, K_NEWS, K_WEEK, K_UPD };
 typedef struct {
@@ -141,7 +142,7 @@ static vita2d_texture *snapshot(const char *rom) {
     static int started;
     if (!started) {
         started = 1;
-        SceUID t = sceKernelCreateThread("home_snaps", snaps_scan, 0x10000110, 0x4000, 0, 0, NULL);
+        SceUID t = sceKernelCreateThread("home_snaps", snaps_scan, 0x10000110, 0x4000, 0, CPU_WORK, NULL);
         if (t >= 0) sceKernelStartThread(t, 0, NULL);
     }
     if (!rom || !snaps_ready) return NULL;

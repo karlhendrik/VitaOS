@@ -446,12 +446,12 @@ static int appsig_thread(SceSize args, void *argp) {
 static void appsig_check(void) {
     if (appsig_busy) return;
     appsig_busy = 1;
-    SceUID t = sceKernelCreateThread("app_sig", appsig_thread, 0x10000100, 0x4000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("app_sig", appsig_thread, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) appsig_busy = 0;
 }
 
 static void lib_start(void) {
-    SceUID t = sceKernelCreateThread("library", lib_thread, 0x10000110, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("library", lib_thread, 0x10000110, NET_STACK, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) lib_done = 0;
 }
 
@@ -497,7 +497,7 @@ static volatile int topup_busy;                       /* one lib_topup at a time
 static void topup_start(void) {
     if (topup_busy) return;
     topup_busy = 1;
-    SceUID tt = sceKernelCreateThread("lib_topup", topup_thread, 0x10000110, NET_STACK, 0, 0, NULL);
+    SceUID tt = sceKernelCreateThread("lib_topup", topup_thread, 0x10000110, NET_STACK, 0, CPU_WORK, NULL);
     if (tt < 0 || sceKernelStartThread(tt, 0, NULL) < 0) topup_busy = 0;
 }
 
@@ -528,7 +528,7 @@ static void library_art_now(void) {                  /* Settings > VitaOS > Down
     if (library_is_ours() == 0) { ui_message("Download box art", "This Vita uses a library built on a computer, which has its own art."); return; }
     if (art_running) { ui_toast("Already downloading box art", C_ACCENT); return; }
     art_running = 1; art_quiet = 0; art_done = art_got = 0;
-    SceUID t = sceKernelCreateThread("box_art", art_thread, 0x10000110, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("box_art", art_thread, 0x10000110, NET_STACK, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) { art_running = 0; return; }
     ui_toast("Downloading box art in the background", C_ACCENT);
 }
@@ -553,7 +553,7 @@ static void art_auto_tick(void) {
     if (!strcmp(want, had)) return;
     ui_save(ART_AUTO, want, strlen(want), 0);
     art_running = 1; art_quiet = 1; art_done = art_got = 0;
-    SceUID t = sceKernelCreateThread("box_art", art_thread, 0x10000110, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("box_art", art_thread, 0x10000110, NET_STACK, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) art_running = 0;
 }
 
@@ -704,11 +704,11 @@ static void init_rest(void) {
     start_mark("downloads, weather, update");
     news_init();                                     /* r/vitahacks for the Home row; waits for Wi-Fi itself */
     start_mark("news_init");
-    SceUID pw = sceKernelCreateThread("home_prewarm", prewarm, 0x10000100, 0x8000, 0, 0, NULL);
+    SceUID pw = sceKernelCreateThread("home_prewarm", prewarm, 0x10000100, 0x8000, 0, CPU_WORK, NULL);
     if (pw >= 0) sceKernelStartThread(pw, 0, NULL);
-    SceUID wd = sceKernelCreateThread("home_watchdog", watchdog, 0x10000100, 0x4000, 0, 0, NULL);
+    SceUID wd = sceKernelCreateThread("home_watchdog", watchdog, 0x10000100, 0x4000, 0, CPU_WORK, NULL);
     if (wd >= 0) sceKernelStartThread(wd, 0, NULL);
-    SceUID loader = sceKernelCreateThread("home_overlay", overlay_loader, 0x10000100, 0x4000, 0, 0, NULL);
+    SceUID loader = sceKernelCreateThread("home_overlay", overlay_loader, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
     if (loader >= 0) sceKernelStartThread(loader, 0, NULL);
 }
 static int init_thread(SceSize args, void *argp) {
@@ -719,6 +719,10 @@ static int init_thread(SceSize args, void *argp) {
 
 int main(void) {
     start_mark("main");
+    /* The main thread draws every frame: keep it on core 1 and the workers
+     * on 0 and 2 (threads.h). Without a mask the kernel may stack it. */
+    start_mark(sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), CPU_UI) >= 0
+               ? "main on core 1" : "main core pin failed");
     clocks_init();                           /* 444/222 until the first screen is up (clocks.c) */
     start_mark(scePowerGetArmClockFrequency() >= 444 ? "clocks up 444/222" : "clocks unchanged");
     ssl_threads_init();                      /* before any thread: OpenSSL 1.0.2 needs its locks (ssl_locks.c) */
@@ -773,9 +777,9 @@ int main(void) {
      * progress screen on this thread, so that case stays in line.) */
     SceUID init_t = -1;
     if (cold && lib_ours >= 0) {
-        /* Cores 1 and 2 (user masks 0x20000, 0x40000), a step below the UI:
-         * the logo video on this thread must not wait for it. */
-        init_t = sceKernelCreateThread("home_init", init_thread, 0x10000101, 0x40000, 0, 0x60000, NULL);
+        /* Cores 0 and 2 (CPU_WORK), a step below the UI: the logo video on
+         * this thread (core 1) must not wait for it. */
+        init_t = sceKernelCreateThread("home_init", init_thread, 0x10000101, 0x40000, 0, CPU_WORK, NULL);
         if (init_t >= 0 && sceKernelStartThread(init_t, 0, NULL) < 0) { sceKernelDeleteThread(init_t); init_t = -1; }
         start_mark(init_t >= 0 ? "init thread started" : "init thread failed: in line");
     }
@@ -787,7 +791,7 @@ int main(void) {
     home_log("init events rc=0x%08X %d\n", sceShellUtilInitEvents(0), 0);
     lock_ps(1);
     {
-        SceUID pt = sceKernelCreateThread("home_power", power_thread, 0x10000100, 0x4000, 0, 0, NULL);
+        SceUID pt = sceKernelCreateThread("home_power", power_thread, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
         if (pt >= 0) sceKernelStartThread(pt, 0, NULL);
     }
     settings_on_release_ps(release_ps);

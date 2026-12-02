@@ -12,6 +12,7 @@
 
 #include "sfx.h"
 #include "ui.h"
+#include "threads.h"
 
 #define RATE 48000
 #define GRAIN 256
@@ -225,7 +226,7 @@ void sfx_init(void) {
     if (port < 0) return;
     sema = sceKernelCreateSema("sfx_wake", 0, 0, 1, NULL);
     lock = sceKernelCreateSema("sfx_lock", 0, 1, 1, NULL);
-    SceUID t = sceKernelCreateThread("sfx", mixer, 0x40, 0x2000, 0, 0, NULL);   /* above the UI: no late clicks */
+    SceUID t = sceKernelCreateThread("sfx", mixer, 0x40, 0x2000, 0, CPU_AUDIO, NULL);   /* above the UI: no late clicks */
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
     /* The music loop is made later, on first use (bed_start). */
 }
@@ -235,7 +236,7 @@ void sfx_init(void) {
  * at every start only competed with image decodes and scans (perf audit #1). */
 static void bed_start(void) {
     if (port < 0 || __sync_lock_test_and_set(&bed_started, 1)) return;
-    SceUID m = sceKernelCreateThread("sfx_bed", make_bed, 0xBF, 0x2000, 0, 0, NULL);   /* lowest: never slows the UI */
+    SceUID m = sceKernelCreateThread("sfx_bed", make_bed, 0xBF, 0x2000, 0, CPU_WORK, NULL);   /* lowest: never slows the UI */
     if (m >= 0) sceKernelStartThread(m, 0, NULL);
     else bed_started = 0;
 }

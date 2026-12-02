@@ -261,7 +261,7 @@ static void start(int i, int all) {
 int downloads_init(void) {
     if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) return -1;
     wake_sema = sceKernelCreateSema("wb_dl_wake", 0, 0, 1, NULL);
-    worker = sceKernelCreateThread("wb_download", worker_main, 0x10000100, NET_STACK, 0, 0, NULL);
+    worker = sceKernelCreateThread("wb_download", worker_main, 0x10000100, NET_STACK, 0, CPU_WORK, NULL);
     if (wake_sema < 0 || worker < 0) return -1;
     ready = 1;
     sceKernelStartThread(worker, 0, NULL);

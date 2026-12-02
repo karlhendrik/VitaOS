@@ -14,6 +14,7 @@
 
 #include "storage.h"
 #include "apps.h"
+#include "threads.h"
 
 typedef struct { const char *name, *path; unsigned int color; unsigned long long size; } Cat;
 static Cat cats[] = {
@@ -129,7 +130,7 @@ static void start_walk(void) {
     if (state == 1) return;
     other = 0;
     state = 1;
-    SceUID t = sceKernelCreateThread("storage_walk", walker, 0xB0, 0x8000, 0, 0, NULL);   /* low: the UI stays smooth */
+    SceUID t = sceKernelCreateThread("storage_walk", walker, 0xB0, 0x8000, 0, CPU_WORK, NULL);   /* low: the UI stays smooth */
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) state = 0;
 }
 

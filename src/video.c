@@ -25,6 +25,7 @@
 #include "video.h"
 #include "ui.h"
 #include "mp4fix.h"
+#include "threads.h"
 
 #define CDRAM_ALIGN 0x40000u
 #define ALIGN_UP(x, a) (((x) + ((a) - 1u)) & ~((a) - 1u))
@@ -166,7 +167,7 @@ static void audio_start(void) {
     audio_run = 1;
     /* Default priority and a real stack: at 0x10000060 with 0x4000 the thread
      * never ran and attract mode stayed silent (2026-09-19). */
-    audio_thread = sceKernelCreateThread("hub_audio", audio_main, 0x10000100, 0x10000, 0, 0, NULL);
+    audio_thread = sceKernelCreateThread("hub_audio", audio_main, 0x10000100, 0x10000, 0, CPU_AUDIO, NULL);
     if (audio_thread < 0) { audio_run = 0; return; }
     sceKernelStartThread(audio_thread, 0, NULL);
 }
@@ -372,8 +373,8 @@ static int threads_up(void) {
     open_sema = sceKernelCreateSema("av_open", 0, 0, 16, NULL);
     closed_sema = sceKernelCreateSema("av_closed", 0, 0, 1, NULL);
     close_sema = sceKernelCreateSema("av_close", 0, 0, 16, NULL);
-    SceUID c = sceKernelCreateThread("av_closer", closer, 0x10000100, 0x4000, 0, 0, NULL);
-    SceUID o = sceKernelCreateThread("av_opener", opener, 0x10000100, 0x8000, 0, 0, NULL);
+    SceUID c = sceKernelCreateThread("av_closer", closer, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
+    SceUID o = sceKernelCreateThread("av_opener", opener, 0x10000100, 0x8000, 0, CPU_ANY, NULL);
     if (c < 0 || o < 0 || sceKernelStartThread(c, 0, NULL) < 0 || sceKernelStartThread(o, 0, NULL) < 0) return -1;
     return 0;
 }

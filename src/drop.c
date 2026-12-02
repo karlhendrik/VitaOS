@@ -18,6 +18,7 @@
 #include <psp2/kernel/processmgr.h>
 #include "drop.h"
 #include "qrcodegen.h"
+#include "threads.h"
 
 #define PORT 8080
 static volatile int active, stop, files_done, failed;
@@ -182,7 +183,7 @@ void drop_open(const char *dir, const char *app_title) {
     stop = 0;
     active = 1;
     if (thread < 0 && ip[0]) {
-        thread = sceKernelCreateThread("vitaos_drop", server, 0x10000100, 0x10000, 0, 0, NULL);
+        thread = sceKernelCreateThread("vitaos_drop", server, 0x10000100, 0x10000, 0, CPU_ANY, NULL);
         if (thread >= 0) sceKernelStartThread(thread, 0, NULL);
     }
 }

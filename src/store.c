@@ -600,7 +600,7 @@ int store_uninstall(const char *tid, const char *name) {
     snprintf(un_tid, sizeof(un_tid), "%s", tid);
     snprintf(un_name, sizeof(un_name), "%s", name);
     un_busy = 1;
-    SceUID t = sceKernelCreateThread("uninstall", uninstall_thread, 0x10000100, 0x8000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("uninstall", uninstall_thread, 0x10000100, 0x8000, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) { un_busy = 0; return -1; }
     return 0;
 }
@@ -865,7 +865,7 @@ static int local_thread(SceSize args, void *argp) {
 static void local_rescan(void) {
     if (local_scan == 1 || local_job >= 0) return;    /* looking already, or one is being installed from the list */
     local_scan = 1;
-    SceUID t = sceKernelCreateThread("store_local", local_thread, 0x10000100, 0x10000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("store_local", local_thread, 0x10000100, 0x10000, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) local_scan = 0;
 }
 
@@ -1006,7 +1006,7 @@ static void kick(void) { if (wake >= 0) sceKernelSignalSema(wake, 1); }
 
 void store_init(void) {
     wake = sceKernelCreateSema("store", 0, 0, 1, NULL);
-    SceUID t = sceKernelCreateThread("store", worker, 0x10000100, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("store", worker, 0x10000100, NET_STACK, 0, CPU_WORK, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }
 

@@ -186,7 +186,7 @@ static int worker(SceSize args, void *argp) {
 }
 
 void news_init(void) {
-    SceUID t = sceKernelCreateThread("news", worker, 0x10000100, NET_STACK, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("news", worker, 0x10000100, NET_STACK, 0, CPU_WORK, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }
 

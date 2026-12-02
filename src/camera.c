@@ -29,6 +29,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include "camera.h"
 #include "sfx.h"
+#include "threads.h"
 
 #define CAM_W 640
 #define CAM_H 360
@@ -263,7 +264,7 @@ static void rescan(void) {
     if (roll_lock < 0) roll_lock = sceKernelCreateSema("roll_lock", 0, 1, 1, NULL);
     if (scanning) return;
     scanning = 1;
-    SceUID t = sceKernelCreateThread("roll_scan", roll_scan, 0x10000110, 0x8000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("roll_scan", roll_scan, 0x10000110, 0x8000, 0, CPU_WORK, NULL);
     if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) scanning = 0;
 }
 
@@ -339,7 +340,7 @@ static int cam_start(void) {
     memset(vita2d_texture_get_datap(finder), 0, vita2d_texture_get_stride(finder) * CAM_H);
     cam_failed = 0;
     cam_starting = 1;
-    cam_thread = sceKernelCreateThread("cam_start", cam_start_main, 0x10000100, 0x4000, 0, 0, NULL);
+    cam_thread = sceKernelCreateThread("cam_start", cam_start_main, 0x10000100, 0x4000, 0, CPU_ANY, NULL);
     if (cam_thread < 0 || sceKernelStartThread(cam_thread, 0, NULL) < 0) { cam_starting = 0; return -1; }
     return 0;
 }
@@ -394,7 +395,7 @@ static void take_picture(void) {
     snprintf(shot_path, sizeof(shot_path), SHOTS_DIR "/HOME_%04d%02d%02d_%02d%02d%02d.jpg", t.year, t.month, t.day,
              t.hour, t.minute, t.second);
     shot_busy = 1;
-    SceUID th = sceKernelCreateThread("shot_save", shot_thread, 0x10000110, 0x10000, 0, 0, NULL);
+    SceUID th = sceKernelCreateThread("shot_save", shot_thread, 0x10000110, 0x10000, 0, CPU_WORK, NULL);
     if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) { free(shot); shot = NULL; shot_busy = 0; return; }
     flash = 1;
     fly = 1;

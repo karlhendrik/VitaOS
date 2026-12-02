@@ -21,6 +21,7 @@
 #include "crash.h"
 #include "qrcodegen.h"
 #include "version.h"
+#include "threads.h"
 
 #define SEEN "ux0:data/arcadehub/user/crash-seen.txt"
 #define OFF "ux0:data/arcadehub/user/crash-report.off"
@@ -243,7 +244,7 @@ void crash_init(void) {
     SceIoStat st;
     sceAppUtilLoadSafeMemory(&last, sizeof(last), 0);     /* before this run overwrites it */
     if (sceIoGetstat(OFF, &st) >= 0) return;
-    SceUID t = sceKernelCreateThread("crash_find", finder, 0x10000110, 0x8000, 0, 0, NULL);
+    SceUID t = sceKernelCreateThread("crash_find", finder, 0x10000110, 0x8000, 0, CPU_WORK, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }
 
