@@ -11,6 +11,7 @@
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/audioout.h>
 #include <psp2/io/fcntl.h>
@@ -178,12 +179,57 @@ static void audio_stop(void) {
     audio_thread = -1;
 }
 
+/* Local build (2026-12-01): the player module is loaded only while a player
+ * exists, and stopped and unloaded when the last one is closed.
+ *
+ * Why: reAvPlayer hooks five imports of Sony's SceAvcodecUser, whose code is
+ * shared by every process. Stock VitaOS never unloads the module, so the hooks
+ * stay after the first video (the boot video is enough) and point into VitaOS's
+ * memory. Any other app that then calls the public hardware H.264 decoder
+ * jumps there and dies with C2-12828-1 (seen with VitaRPS5 at 540p on this
+ * console; Moonlight in hotdog-face/VitaOS#36). The module's own stop routine
+ * releases the hooks (it calls taiHookRelease in a loop), so unloading it is
+ * the fix. Each load and unload is noted in player-module.log. */
+static SceUID av_mod = -1;
+static SceUID mod_lock = -1;
+static int mod_users;
+
+static void mod_note(const char *what, int v) {
+    char line[80];
+    int n = snprintf(line, sizeof(line), "%8u ms  %s 0x%08X\n", (unsigned int)(sceKernelGetProcessTimeWide() / 1000), what, v);
+    SceUID fd = sceIoOpen("ux0:data/arcadehub/player-module.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+    if (fd >= 0) { sceIoWrite(fd, line, n); sceIoClose(fd); }
+}
+
 int video_init(void) {
     if (module_ready >= 0) return module_ready;
     int status = 0;
     SceUID mod = sceKernelLoadStartModule("app0:modules/reAvPlayer.suprx", 0, NULL, 0, NULL, &status);
     module_ready = mod >= 0 ? 0 : mod;
+    av_mod = mod >= 0 ? mod : -1;
+    mod_note("player module loaded", (int)mod);
     return module_ready;
+}
+
+/* One user per player that is being opened or exists. Returns video_init's result. */
+static int mod_get(void) {
+    sceKernelWaitSema(mod_lock, 1, NULL);
+    ++mod_users;
+    int r = video_init();
+    sceKernelSignalSema(mod_lock, 1);
+    return r;
+}
+
+static void mod_put(void) {
+    sceKernelWaitSema(mod_lock, 1, NULL);
+    if (mod_users > 0) --mod_users;
+    if (mod_users == 0 && av_mod >= 0) {
+        int status = 0;
+        int rc = sceKernelStopUnloadModule(av_mod, 0, NULL, 0, NULL, &status);
+        mod_note("player module unloaded, hooks released", rc);
+        if (rc >= 0) { av_mod = -1; module_ready = -1; }
+    }
+    sceKernelSignalSema(mod_lock, 1);
 }
 
 /* Stopping a player (its audio thread, its decoder) took up to 2 s, all on
@@ -214,6 +260,7 @@ static int closer(SceSize args, void *argp) {
             if (audio) audio_stop();                /* only the published player ever had sound */
             sceAvPlayerStop(h);
             sceAvPlayerClose(h);
+            mod_put();                              /* local build: last player gone, unload the module */
             sceKernelWaitSema(q_lock, 1, NULL);
             for (int i = 1; i < close_n; ++i) close_q[i - 1] = close_q[i];
             if (--close_n == 0) closing = 0;
@@ -265,7 +312,8 @@ static int opener(SceSize args, void *argp) {
          * chapter track, and a film with the index at the end, all play as
          * they are. 1.8.4's "would not play" was the missing player module. */
         SceAvPlayerHandle h = 0;
-        int ok = video_init() >= 0;
+        int ok = mod_get() >= 0;
+        int mod_failed = !ok;                        /* local build: module_ready is -1 again after an unload */
         if (ok) {
             SceAvPlayerInitData init;
             memset(&init, 0, sizeof(init));
@@ -298,7 +346,7 @@ static int opener(SceSize args, void *argp) {
         sceKernelSignalSema(open_lock, 1);
         if (current && !ok) {
             char codec[5];
-            if ((who == OWN_MOVIE || who == OWN_MUSIC) && module_ready < 0)
+            if ((who == OWN_MOVIE || who == OWN_MUSIC) && mod_failed)
                 ui_toast("VitaOS's player module did not load: reinstall VitaOS", C_BAD);
             else if ((who == OWN_MOVIE || who == OWN_MUSIC) && mp4fix_sound_codec(path, codec) == 0 && strcmp(codec, "mp4a"))
                 ui_toast(!strcmp(codec, "alac") ? "Apple Lossless (ALAC) can't play on the Vita: convert it to AAC"
@@ -310,6 +358,7 @@ static int opener(SceSize args, void *argp) {
             closing = 1;                             /* its frames were never drawn: no GPU wait */
             hand_to_closer(h, 0);
         }
+        if (!h) mod_put();                           /* local build: no player came out of this open */
     }
     return 0;
 }
@@ -318,6 +367,7 @@ static int threads_up(void) {
     if (close_sema >= 0) return 0;
     main_tid = sceKernelGetThreadId();               /* first called from the UI loop */
     q_lock = sceKernelCreateSema("av_q", 0, 1, 1, NULL);
+    mod_lock = sceKernelCreateSema("av_mod", 0, 1, 1, NULL);
     open_lock = sceKernelCreateSema("av_open_lock", 0, 1, 1, NULL);
     open_sema = sceKernelCreateSema("av_open", 0, 0, 16, NULL);
     closed_sema = sceKernelCreateSema("av_closed", 0, 0, 1, NULL);
