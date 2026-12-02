@@ -820,6 +820,12 @@ void ui_ambient(float strength) {
     ribbon(t, H * 0.70f + 10 * ui_tilt_y, 30, 5.2f, 0.36f, 36, acc, 48 * strength);
     ribbon(t + 40, H * 0.78f + 14 * ui_tilt_y, 24, 3.7f, -0.27f, 28, cool, 36 * strength);
     enum { MOTES = 36 };
+    /* All motes in one draw: two triangles each, as small squares the area of
+     * the old circles. vita2d's fill_circle is 100 segments and its own draw
+     * call, which for a 1-2.5 px dot was 36 draw calls and ~3,600 vertices a
+     * frame (perf audit #4). */
+    vita2d_color_vertex *mv = vita2d_pool_memalign(MOTES * 6 * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
+    if (!mv) return;
     for (int i = 0; i < MOTES; ++i) {                /* rise slowly, wrap, twinkle */
         unsigned int h = (unsigned int)i * 2654435761u;
         float sp = 9 + (h >> 8 & 15) * 1.4f, x0 = (h >> 12 & 1023) / 1023.0f * W;
@@ -827,8 +833,12 @@ void ui_ambient(float strength) {
         float x = x0 + 14 * sinf(t * 0.4f + i) - (6 + (h >> 20 & 3) * 4) * ui_tilt_x;   /* bigger motes are nearer */
         float tw = 0.5f + 0.5f * sinf(t * (0.8f + (h & 7) * 0.15f) + i * 1.7f);
         float r = 1.0f + (h >> 20 & 3) * 0.5f;
-        vita2d_draw_fill_circle(x, y, r, with_alpha(RGBA8(220, 230, 255, 255), (55 + 110 * tw) * strength));
+        unsigned int c = with_alpha(RGBA8(220, 230, 255, 255), (55 + 110 * tw) * strength);
+        float e = r * 0.886f;                        /* half side: same area as the circle */
+        float qx[6] = {x - e, x + e, x - e, x + e, x + e, x - e}, qy[6] = {y - e, y - e, y + e, y - e, y + e, y + e};
+        for (int k = 0; k < 6; ++k) { mv[i * 6 + k].x = qx[k]; mv[i * 6 + k].y = qy[k]; mv[i * 6 + k].z = 0.5f; mv[i * 6 + k].color = c; }
     }
+    vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES, mv, MOTES * 6);
 }
 
 /* Grid scrolling shared by Apps, Music and the store: the rows follow the
