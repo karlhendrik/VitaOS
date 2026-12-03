@@ -16,12 +16,8 @@
  * power.log.1. ux0:data/arcadehub/user/powerlog.off stops the log (checked
  * once a minute); the guard keeps running.
  *
- * Fresh readings: ScePower's battery thread rereads one value per 5 s step,
- * so a value can be a minute old. scePowerBatteryUpdateInfo() only sets an
- * event flag; ScePower then rereads them all at 20 ms steps, about 0.3 s of
- * Syscon reads (3.65 reimplementation, power_battery.c). That is cheap, so it
- * runs before every sample, 0.5 s ahead. Should the call itself ever take
- * over 2 ms, it drops to once a minute.
+ * Readings come from ScePower's own battery thread, so a value can be a
+ * minute old. Battery current (mA) is not read: see the note below.
  *
  * The guard: battery at or over 40 °C, or more than 1 °C warmer than a minute
  * ago, sets the stock clocks (clocks_guard), notes it in power.log and writes
@@ -42,11 +38,9 @@
 #include "threads.h"
 #include "powerlog.h"
 
-/* Both are in ScePower_stub but missing from psp2/power.h. GetBatteryElec
- * writes through its pointer: always pass one (the bare call crashes the
- * Vita, VitaToolBox's notes). */
-int scePowerGetBatteryElec(int *ma);
-int scePowerBatteryUpdateInfo(void);
+/* Never call scePowerGetBatteryElec or scePowerBatteryUpdateInfo here: on
+ * this Vita (3.65) they crash the whole system (C2-12828-1, restart loops,
+ * 2026-12-03). Battery current is logged as "?". */
 
 #define LOG         "ux0:data/arcadehub/power.log"
 #define LOG_OLD     "ux0:data/arcadehub/power.log.1"
@@ -121,21 +115,16 @@ static void guard(int on, int temp, int rise, unsigned int t) {
 
 static int powerlog_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
-    int ring[RISE_N], ri = 0, rn = 0, refresh_every = 1;
+    int ring[RISE_N], ri = 0, rn = 0;
     SceIoStat st;
     int tripped = sceIoGetstat(GUARD_FLAG, &st) >= 0;   /* left from last time: stay safe until a reading clears it */
     if (tripped) clocks_guard(1);
     for (unsigned int n = 0;; ++n) {
         SceUInt64 start = sceKernelGetProcessTimeWide();
         if (n % 12 == 0) set_log(sceIoGetstat(LOG_OFF, &st) < 0);
-        if (n % refresh_every == 0) {
-            scePowerBatteryUpdateInfo();
-            if (sceKernelGetProcessTimeWide() - start > 2000) refresh_every = 12;
-            sceKernelDelayThread(500000);               /* the fresh scan takes ~0.3 s */
-        }
         unsigned int t = (unsigned int)(sceKernelGetProcessTimeWide() / 1000000);
         int temp = scePowerGetBatteryTemp();
-        int ma = 0, ma_ok = scePowerGetBatteryElec(&ma) >= 0;
+        int ma = 0, ma_ok = 0;                          /* current not read: see top */
         int bright = -1;
         sceRegMgrGetKeyInt("/CONFIG/DISPLAY", "brightness", &bright);
         char mas[12];
