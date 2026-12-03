@@ -50,6 +50,7 @@
 #include "music.h"
 #include "sfx.h"
 #include "clocks.h"
+#include "powerlog.h"
 #include "video.h"
 #include "hometab.h"
 #include "search.h"
@@ -734,6 +735,7 @@ int main(void) {
     sceIoMkdir("ux0:data", 0777);
     sceIoMkdir("ux0:data/arcadehub", 0777);
     sceIoMkdir("ux0:data/arcadehub/user", 0777);
+    powerlog_start();                            /* power.log and the heat guard (powerlog.c) */
     vita2d_init_advanced(4 * 1024 * 1024);   /* the per-frame vertex pool: the new visuals need more than 1 MB */
     vita2d_set_clear_color(C_BG);
     start_mark("vita2d");
@@ -1061,6 +1063,29 @@ int main(void) {
                        video_owner() == OWN_NONE && !music_playing() && !ui_toast_active() && !files_busy() && !downloads_busy();
             ui_set_frame_step(idle ? 2 : 1);
             if (idle) sceDisplayWaitVblankStartMulti(2);
+            /* While idle, also GPU 41 MHz (the system home screen's idle
+             * clock, clocks.c) and no motion sensor (only the tilt parallax
+             * uses it). If 41 cannot hold 30 fps (15 frames in a row over
+             * 40 ms), idle keeps the normal GPU clock for the rest of this run.
+             * Unchanged frames are not skipped: the ambient and the Home
+             * art drift every frame, so no two idle frames are the same. */
+            static int was_idle, slow, gpu41_bad;
+            static SceUInt64 prev;
+            if (idle && was_idle && prev && !gpu41_bad) {
+                slow = now - prev > 40000 ? slow + 1 : 0;
+                if (slow == 15) {
+                    gpu41_bad = 1;
+                    clocks_idle(0);
+                    home_log("idle: GPU 41 missed 30 fps %d frames running (over %d ms); idle stays at 111\n", 15, 40);
+                }
+            }
+            if (idle != was_idle) {
+                was_idle = idle;
+                slow = 0;
+                clocks_idle(idle && !gpu41_bad);
+                ui_motion(!idle);
+            }
+            prev = now;
         }
     }
     return 0;

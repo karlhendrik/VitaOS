@@ -147,13 +147,32 @@ static int cur, last_done = -1;              /* dialogs blur the last *finished*
  * lately (a slow baseline), so any holding angle is "level" and only a
  * change of angle moves things. */
 float ui_tilt_x, ui_tilt_y;
+static float tilt_sx, tilt_sy;
+static int motion_on, motion_primed;
+
+/* The sensor runs only while something moves with it: the main loop turns
+ * it off for idle Home (the 30 fps path) and on again at the first input.
+ * Off, the tilt eases back to level; on again, the baseline restarts from
+ * however the console is held then, so nothing jumps. */
+void ui_motion(int on) {
+    on = on ? 1 : 0;
+    if (on == motion_on) return;
+    motion_on = on;
+    if (on) { motion_primed = 0; sceMotionStartSampling(); }
+    else sceMotionStopSampling();
+}
+
 static void motion_tick(void) {
-    static float bx, by, sx, sy;
-    static int primed;
+    static float bx, by;
+    float sx = tilt_sx, sy = tilt_sy;
     SceMotionState m;
-    if (sceMotionGetState(&m) < 0) return;
+    if (!motion_on || sceMotionGetState(&m) < 0) {
+        tilt_sx = ui_tilt_x = sx * 0.9f;
+        tilt_sy = ui_tilt_y = sy * 0.9f;
+        return;
+    }
     float ax = m.acceleration.x, ay = m.acceleration.y;
-    if (!primed) { bx = ax; by = ay; primed = 1; }
+    if (!motion_primed) { bx = ax; by = ay; motion_primed = 1; }
     bx += (ax - bx) * 0.012f;                        /* ~1.5 s to settle on a new grip */
     by += (ay - by) * 0.012f;
     float tx = (ax - bx) * 4, ty = (ay - by) * 4;
@@ -161,8 +180,8 @@ static void motion_tick(void) {
     ty = ty < -1 ? -1 : ty > 1 ? 1 : ty;
     sx += (tx - sx) * 0.15f;
     sy += (ty - sy) * 0.15f;
-    ui_tilt_x = sx;
-    ui_tilt_y = sy;
+    tilt_sx = ui_tilt_x = sx;
+    tilt_sy = ui_tilt_y = sy;
 }
 
 void ui_begin_frame(void) {
@@ -971,7 +990,7 @@ static void resume_frame(int was) {
 void ui_init(void) {
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
-    sceMotionStartSampling();
+    ui_motion(1);
     lang_init();                                     /* before anything is drawn */
     start_mark(" ui: input, lang");
     /* Something on screen as early as possible: on a warm start (back from a

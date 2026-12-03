@@ -48,6 +48,7 @@ extern volatile int ui_agent_active;   /* an agent drove the console in the last
 /* How the console has just been tilted, -1..1 each way; eases back to 0 when
  * it is held still. Backgrounds shift with it (parallax), depth by depth. */
 extern float ui_tilt_x, ui_tilt_y;
+void ui_motion(int on);                /* the motion sensor: off while Home is idle, on for any input */
 #define STAGE(name) (ui_where = (name))
 
 /* Frames go through these so a dialog opened mid-frame can close the frame,

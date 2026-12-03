@@ -10,5 +10,7 @@ void clocks_video(int on);      /* the main loop, every frame: a video plays */
 void clocks_work_begin(void);   /* heavy work on any thread (unzip, install) */
 void clocks_work_end(void);
 int clocks_high(void);          /* 1 while the high clocks are set */
+void clocks_idle(int on);       /* Home idle (the 30 fps path): GPU 41 */
+void clocks_guard(int on);      /* battery hot (powerlog.c): stock clocks, never high, until cleared */
 
 #endif
